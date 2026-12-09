@@ -2,14 +2,28 @@ package com.example.data.auth
 
 import android.app.Activity
 import android.util.Patterns
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.gms.tasks.Task
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 data class UserProfile(
     val uid: String,
@@ -128,6 +142,106 @@ class AuthRepository {
                 // FAIL CLOSED: no account created means no local session either.
                 onError(e.message ?: "Could not create account. Please try again.")
             }
+    }
+
+    /**
+     * Sends a real password-reset email through Firebase Authentication.
+     * Firebase deliberately does not reveal whether the email is registered
+     * (when "email enumeration protection" is on), so a success callback
+     * means "request accepted", not "account exists".
+     */
+    fun sendPasswordReset(email: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        val cleanEmail = email.trim()
+        if (!isValidEmail(cleanEmail)) {
+            onError("Please enter a valid email address.")
+            return
+        }
+        val auth = firebaseAuth
+        if (auth == null) {
+            onError(firebaseUnavailableMessage())
+            return
+        }
+        auth.sendPasswordResetEmail(cleanEmail)
+            .addOnSuccessListener { onSuccess() }
+            .addOnFailureListener { e ->
+                onError(e.message ?: "Could not send reset email. Please try again.")
+            }
+    }
+
+    /**
+     * Google Sign-In using Credential Manager + Firebase Authentication.
+     *
+     * Requires, in the Firebase console: Google provider enabled, and the
+     * app's SHA-1 added (then re-download google-services.json). The web
+     * client id is read from `default_web_client_id`, which the google-services
+     * Gradle plugin generates from google-services.json.
+     *
+     * Returns null on success, or a user-readable error message.
+     */
+    suspend fun signInWithGoogle(activity: Activity): String? {
+        val auth = firebaseAuth ?: return firebaseUnavailableMessage()
+
+        val resId = activity.resources.getIdentifier("default_web_client_id", "string", activity.packageName)
+        if (resId == 0) {
+            return "Google Sign-In is not configured (default_web_client_id missing). " +
+                "Check that google-services.json contains a web OAuth client."
+        }
+        val webClientId = activity.getString(resId)
+
+        return try {
+            val googleIdOption = GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(false)
+                .setServerClientId(webClientId)
+                .setAutoSelectEnabled(false)
+                .build()
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(googleIdOption)
+                .build()
+
+            val response = CredentialManager.create(activity).getCredential(activity, request)
+            val credential = response.credential
+            if (credential !is CustomCredential ||
+                credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+            ) {
+                return "Unexpected credential type returned. Please try again."
+            }
+
+            val googleToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
+            val firebaseCredential = GoogleAuthProvider.getCredential(googleToken, null)
+            val authResult = auth.signInWithCredential(firebaseCredential).awaitTask()
+            val user = authResult.user ?: return "Google sign-in failed: no user returned."
+            publishUser(user)
+            null
+        } catch (e: GetCredentialCancellationException) {
+            "Google sign-in was cancelled."
+        } catch (e: NoCredentialException) {
+            "No Google account found on this device. Add a Google account and try again."
+        } catch (e: GetCredentialException) {
+            e.message ?: "Google sign-in failed. Please try again."
+        } catch (e: GoogleIdTokenParsingException) {
+            "Could not read the Google account token. Please try again."
+        } catch (e: Exception) {
+            // FAIL CLOSED: any Firebase/network error means no local session.
+            e.message ?: "Google sign-in failed. Please try again."
+        }
+    }
+
+    private fun publishUser(user: FirebaseUser) {
+        _currentUser.value = UserProfile(
+            uid = user.uid,
+            displayName = user.displayName
+                ?: user.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() }
+                ?: "User",
+            email = user.email ?: "",
+            photoUrl = user.photoUrl?.toString(),
+            isPremium = false
+        )
+    }
+
+    private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
+        addOnSuccessListener { result -> if (cont.isActive) cont.resume(result) }
+        addOnFailureListener { e -> if (cont.isActive) cont.resumeWith(Result.failure(e)) }
+        addOnCanceledListener { cont.cancel() }
     }
 
     fun loginAsGuest() {
