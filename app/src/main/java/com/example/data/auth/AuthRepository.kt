@@ -31,28 +31,21 @@ data class UserProfile(
     val displayName: String,
     val email: String,
     val photoUrl: String? = null,
+    val authProvider: String = "email", // "google", "phone", "email", "guest"
     val isPremium: Boolean = false,
     val cloudUsageBytes: Long = 0L,
-    val storageLimitBytes: Long = 5_000_000_000L // 5 GB free tier
+    val storageLimitBytes: Long = 5_000_000_000L
 )
 
-/**
- * Handles authentication against Firebase.
- *
- * Fail-closed: If Firebase is not configured (no app/google-services.json)
- * or a Firebase call fails, the user is NOT silently logged in.
- */
 class AuthRepository {
 
     private val _currentUser = MutableStateFlow<UserProfile?>(null)
     val currentUser: StateFlow<UserProfile?> = _currentUser.asStateFlow()
 
-    // Holds the verification ID between sendOtp() and verifyOtp()
     private var pendingVerificationId: String? = null
     private var resendToken: PhoneAuthProvider.ForceResendingToken? = null
 
     init {
-        // Restore an already signed-in Firebase user when the app starts.
         getAuth()?.currentUser?.let { publishUser(it) }
     }
 
@@ -136,6 +129,7 @@ class AuthRepository {
                             displayName = cleanName,
                             email = user.email ?: cleanEmail,
                             photoUrl = user.photoUrl?.toString(),
+                            authProvider = "email",
                             isPremium = false
                         )
                         onSuccess()
@@ -164,12 +158,6 @@ class AuthRepository {
             }
     }
 
-    /**
-     * Google Sign-In using Credential Manager (GetSignInWithGoogleOption button flow) + Firebase Auth.
-     *
-     * Requires, in the Firebase console: Google provider enabled, SHA-1 added,
-     * and the updated google-services.json placed in app/.
-     */
     suspend fun signInWithGoogle(activity: Activity): String? {
         val auth = getAuth() ?: return firebaseUnavailableMessage()
 
@@ -215,20 +203,34 @@ class AuthRepository {
     }
 
     private fun publishUser(user: FirebaseUser, fallbackEmail: String = "") {
-        val resolvedEmail = user.email?.takeIf { it.isNotBlank() }
+        val providerIds = user.providerData.map { it.providerId }
+        val provider = when {
+            GoogleAuthProvider.PROVIDER_ID in providerIds -> "google"
+            PhoneAuthProvider.PROVIDER_ID in providerIds -> "phone"
+            else -> "email"
+        }
+
+        val resolvedContact = user.email?.takeIf { it.isNotBlank() }
             ?: fallbackEmail.takeIf { it.isNotBlank() }
-            ?: user.phoneNumber?.let { "$it@scanpro.ai" }
+            ?: user.phoneNumber?.takeIf { it.isNotBlank() }
             ?: ""
+
         val resolvedName = user.displayName?.takeIf { it.isNotBlank() }
-            ?: resolvedEmail.substringBefore("@").takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() }
-            ?: user.phoneNumber?.let { "User ($it)" }
-            ?: "User"
+            ?: if (provider == "phone") {
+                "Phone User"
+            } else {
+                resolvedContact.substringBefore("@").takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() }
+                    ?: "User"
+            }
+
+        val highResPhoto = user.photoUrl?.toString()?.replace("s96-c", "s256-c")
 
         _currentUser.value = UserProfile(
             uid = user.uid,
             displayName = resolvedName,
-            email = resolvedEmail,
-            photoUrl = user.photoUrl?.toString(),
+            email = resolvedContact,
+            photoUrl = highResPhoto,
+            authProvider = provider,
             isPremium = false
         )
     }
@@ -244,6 +246,7 @@ class AuthRepository {
             uid = "guest_${System.currentTimeMillis()}",
             displayName = "Guest User",
             email = "guest@scanpro.ai",
+            authProvider = "guest",
             isPremium = false
         )
     }
@@ -350,7 +353,7 @@ class AuthRepository {
     fun upgradeToPremium() {
         _currentUser.value = _currentUser.value?.copy(
             isPremium = true,
-            storageLimitBytes = 100_000_000_000L // 100 GB
+            storageLimitBytes = 100_000_000_000L
         )
     }
 }
