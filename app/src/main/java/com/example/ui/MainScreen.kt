@@ -1,22 +1,15 @@
 package com.example.ui
 
-import android.content.Context
+import android.app.Activity
 import android.graphics.Bitmap
-import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,7 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Folder
@@ -39,8 +31,6 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -56,13 +46,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -82,7 +72,6 @@ import com.example.ui.screens.DocumentPreviewScreen
 import com.example.ui.screens.EpubZipScreen
 import com.example.ui.screens.ExcelEditorScreen
 import com.example.ui.screens.FileManagerScreen
-import com.example.ui.screens.FilesScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ImageEditorScreen
 import com.example.ui.screens.ImportFilesScreen
@@ -96,12 +85,7 @@ import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.TextCodeEditorScreen
 import com.example.ui.screens.ToolsScreen
 import com.example.ui.screens.WordEditorScreen
-import com.example.util.PdfEngine
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.File
-import java.io.FileOutputStream
 
 enum class AppDestination {
     SPLASH,
@@ -128,11 +112,14 @@ enum class AppDestination {
 @Composable
 fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isSetupCompleted by viewModel.isSetupWizardCompleted.collectAsState()
+    val currentUser by viewModel.currentUser.collectAsState()
 
     var currentDestination by remember { mutableStateOf(AppDestination.SPLASH) }
     var selectedTab by remember { mutableStateOf(0) }
     var activeToolFromScanner by remember { mutableStateOf<String?>(null) }
+    var isOnboardingGoogleLoading by remember { mutableStateOf(false) }
 
     // State passed between Editor and Export Screen
     var exportPagesList by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
@@ -162,7 +149,6 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
         }
     }
 
-    // Opens the dedicated Preview Screen matching Screenshots 1, 2, and 3
     val openDocumentDedicated: (ScannedDocument) -> Unit = { doc ->
         viewModel.setActiveDocument(doc)
         currentDestination = AppDestination.DOC_PREVIEW
@@ -172,7 +158,11 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
         AppDestination.SPLASH -> {
             SplashScreen(
                 onSplashFinished = {
-                    currentDestination = AppDestination.ONBOARDING
+                    currentDestination = when {
+                        currentUser != null && isSetupCompleted -> AppDestination.MAIN_TABS
+                        currentUser != null -> AppDestination.SETUP_WIZARD
+                        else -> AppDestination.ONBOARDING
+                    }
                 }
             )
         }
@@ -181,6 +171,30 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
             OnboardingScreen(
                 onFinishOnboarding = {
                     currentDestination = AppDestination.AUTH
+                },
+                isGoogleLoading = isOnboardingGoogleLoading,
+                onGoogleSignInClicked = {
+                    val activity = context as? Activity
+                    if (activity == null) {
+                        Toast.makeText(context, "Unable to start Google Sign-In.", Toast.LENGTH_SHORT).show()
+                        currentDestination = AppDestination.AUTH
+                    } else {
+                        isOnboardingGoogleLoading = true
+                        scope.launch {
+                            val err = viewModel.authRepository.signInWithGoogle(activity)
+                            isOnboardingGoogleLoading = false
+                            if (err == null) {
+                                currentDestination = if (isSetupCompleted) {
+                                    AppDestination.MAIN_TABS
+                                } else {
+                                    AppDestination.SETUP_WIZARD
+                                }
+                            } else {
+                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                currentDestination = AppDestination.AUTH
+                            }
+                        }
+                    }
                 }
             )
         }
@@ -189,10 +203,10 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
             AuthScreen(
                 authRepository = viewModel.authRepository,
                 onAuthSuccess = {
-                    if (!isSetupCompleted) {
-                        currentDestination = AppDestination.SETUP_WIZARD
+                    currentDestination = if (!isSetupCompleted) {
+                        AppDestination.SETUP_WIZARD
                     } else {
-                        currentDestination = AppDestination.MAIN_TABS
+                        AppDestination.MAIN_TABS
                     }
                 }
             )
