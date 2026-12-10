@@ -1,9 +1,8 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,13 +10,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
@@ -49,15 +51,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalContext
-import android.app.Activity
 import com.example.data.auth.AuthRepository
 import kotlinx.coroutines.launch
 
@@ -86,7 +85,6 @@ fun AuthScreen(
     var resetError by remember { mutableStateOf<String?>(null) }
     var resetSending by remember { mutableStateOf(false) }
 
-    // Shared by the Login and Sign Up tabs.
     val startGoogleSignIn: () -> Unit = {
         val activity = context as? Activity
         if (activity == null) {
@@ -109,6 +107,8 @@ fun AuthScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -130,9 +130,8 @@ fun AuthScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
-            // Tabs
             TabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -162,7 +161,7 @@ fun AuthScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -198,6 +197,7 @@ fun AuthScreen(
                                 onValueChange = { email = it },
                                 label = { Text("Email Address") },
                                 leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                                 singleLine = true,
                                 colors = inputColors(),
                                 modifier = Modifier.fillMaxWidth()
@@ -267,6 +267,7 @@ fun AuthScreen(
                                 onValueChange = { email = it },
                                 label = { Text("Email Address") },
                                 leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                                 singleLine = true,
                                 colors = inputColors(),
                                 modifier = Modifier.fillMaxWidth()
@@ -315,7 +316,7 @@ fun AuthScreen(
                                 OutlinedTextField(
                                     value = phone,
                                     onValueChange = { phone = it },
-                                    label = { Text("Phone Number") },
+                                    label = { Text("Phone Number (e.g. +919876543210)") },
                                     leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                                     singleLine = true,
@@ -332,10 +333,15 @@ fun AuthScreen(
                                         }
                                         isLoading = true
                                         errorMessage = null
+                                        infoMessage = null
                                         authRepository.sendOtp(
                                             phone = phone,
                                             activity = activity,
-                                            onCodeSent = { isLoading = false; isOtpSent = true },
+                                            onCodeSent = {
+                                                isLoading = false
+                                                isOtpSent = true
+                                                infoMessage = "Verification code sent to ${phone.trim()}."
+                                            },
                                             onAutoVerified = { isLoading = false; onAuthSuccess() },
                                             onError = { err -> isLoading = false; errorMessage = err }
                                         )
@@ -354,12 +360,12 @@ fun AuthScreen(
                                     }
                                 }
                             } else {
-                                Text("Enter 4-digit verification code sent to $phone", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Enter 6-digit verification code sent to ${phone.trim()}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(modifier = Modifier.height(12.dp))
                                 OutlinedTextField(
                                     value = otpCode,
-                                    onValueChange = { otpCode = it },
-                                    label = { Text("OTP Code (e.g. 1234)") },
+                                    onValueChange = { if (it.length <= 6) otpCode = it.filter { c -> c.isDigit() } },
+                                    label = { Text("6-digit OTP Code") },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     singleLine = true,
                                     colors = inputColors(),
@@ -369,6 +375,7 @@ fun AuthScreen(
                                 Button(
                                     onClick = {
                                         isLoading = true
+                                        errorMessage = null
                                         authRepository.verifyOtp(
                                             phone, otpCode,
                                             onSuccess = { isLoading = false; onAuthSuccess() },
@@ -387,6 +394,18 @@ fun AuthScreen(
                                     } else {
                                         Text("Verify & Continue", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                     }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        isOtpSent = false
+                                        otpCode = ""
+                                        errorMessage = null
+                                        infoMessage = null
+                                        authRepository.resetOtpState()
+                                    },
+                                    modifier = Modifier.align(Alignment.End)
+                                ) {
+                                    Text("Change phone number", color = MaterialTheme.colorScheme.secondary)
                                 }
                             }
                         }
@@ -457,9 +476,8 @@ fun AuthScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // Continue as Guest Option
             TextButton(
                 onClick = {
                     authRepository.loginAsGuest()
