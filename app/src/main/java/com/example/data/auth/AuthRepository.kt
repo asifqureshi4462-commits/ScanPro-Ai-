@@ -9,7 +9,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.gms.tasks.Task
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.auth.FirebaseAuth
@@ -165,12 +165,10 @@ class AuthRepository {
     }
 
     /**
-     * Google Sign-In using Credential Manager + Firebase Authentication.
+     * Google Sign-In using Credential Manager (GetSignInWithGoogleOption button flow) + Firebase Auth.
      *
-     * Requires, in the Firebase console: Google provider enabled, and the
-     * app's SHA-1 added (then re-download google-services.json into app/).
-     *
-     * Returns null on success, or a user-readable error message.
+     * Requires, in the Firebase console: Google provider enabled, SHA-1 added,
+     * and the updated google-services.json placed in app/.
      */
     suspend fun signInWithGoogle(activity: Activity): String? {
         val auth = getAuth() ?: return firebaseUnavailableMessage()
@@ -183,13 +181,10 @@ class AuthRepository {
         val webClientId = activity.getString(resId)
 
         return try {
-            val googleIdOption = GetGoogleIdOption.Builder()
-                .setFilterByAuthorizedAccounts(false)
-                .setServerClientId(webClientId)
-                .setAutoSelectEnabled(false)
+            val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(webClientId)
                 .build()
             val request = GetCredentialRequest.Builder()
-                .addCredentialOption(googleIdOption)
+                .addCredentialOption(signInWithGoogleOption)
                 .build()
 
             val response = CredentialManager.create(activity).getCredential(activity, request)
@@ -209,7 +204,7 @@ class AuthRepository {
         } catch (e: GetCredentialCancellationException) {
             "Google sign-in was cancelled."
         } catch (e: NoCredentialException) {
-            "No Google account found on this device. Add a Google account and try again."
+            "Google Sign-In unavailable: ${e.message ?: "Ensure SHA-1 is added, Google sign-in is enabled, and latest google-services.json is in app/."}"
         } catch (e: GetCredentialException) {
             e.message ?: "Google sign-in failed. Make sure SHA-1 & Google sign-in are enabled in Firebase Console."
         } catch (e: GoogleIdTokenParsingException) {
