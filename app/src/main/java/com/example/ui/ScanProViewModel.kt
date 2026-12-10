@@ -15,7 +15,6 @@ import com.example.data.local.ScannedDocument
 import com.example.ui.theme.ThemeMode
 import com.example.util.DocumentFilterMode
 import com.example.util.OcrPdfMode
-import com.example.util.OpenCvDocumentDetector
 import com.example.util.PdfEngine
 import com.example.util.ScannedPageData
 import kotlinx.coroutines.Dispatchers
@@ -28,11 +27,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 data class ChatMessage(
     val id: String = java.util.UUID.randomUUID().toString(),
@@ -49,6 +47,14 @@ data class ProcessingState(
     val errorMessage: String? = null
 )
 
+data class DriveStorageInfo(
+    val isLoading: Boolean = false,
+    val needsPermission: Boolean = true,
+    val usedBytes: Long = 0L,
+    val limitBytes: Long? = null,
+    val errorMessage: String? = null
+)
+
 class ScanProViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = ScanProDatabase.getDatabase(application)
@@ -58,7 +64,78 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     val geminiService = GeminiService()
     val authRepository = AuthRepository()
 
+    private val httpClient = OkHttpClient()
+
     val currentUser: StateFlow<UserProfile?> = authRepository.currentUser
+
+    val driveStorageInfo = MutableStateFlow(DriveStorageInfo())
+
+    fun setDriveLoading(loading: Boolean) {
+        driveStorageInfo.value = driveStorageInfo.value.copy(
+            isLoading = loading,
+            errorMessage = if (loading) null else driveStorageInfo.value.errorMessage
+        )
+    }
+
+    fun setDriveError(error: String?, needsPermission: Boolean = false) {
+        driveStorageInfo.value = driveStorageInfo.value.copy(
+            isLoading = false,
+            needsPermission = needsPermission,
+            errorMessage = error
+        )
+    }
+
+    fun clearDriveStorage() {
+        driveStorageInfo.value = DriveStorageInfo()
+    }
+
+    fun fetchGoogleDriveStorage(accessToken: String) {
+        viewModelScope.launch {
+            driveStorageInfo.value = driveStorageInfo.value.copy(
+                isLoading = true,
+                needsPermission = false,
+                errorMessage = null
+            )
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val request = Request.Builder()
+                        .url("https://www.googleapis.com/drive/v3/about?fields=storageQuota")
+                        .addHeader("Authorization", "Bearer $accessToken")
+                        .get()
+                        .build()
+
+                    httpClient.newCall(request).execute().use { response ->
+                        val body = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            val apiError = runCatching {
+                                JSONObject(body).optJSONObject("error")?.optString("message")
+                            }.getOrNull()
+                            throw IllegalStateException(
+                                apiError ?: "Google Drive request failed (${response.code})"
+                            )
+                        }
+                        val quota = JSONObject(body).optJSONObject("storageQuota")
+                        val usage = quota?.optString("usage", "0")?.toLongOrNull() ?: 0L
+                        val limit = quota?.optString("limit", "")?.toLongOrNull()
+                        Pair(usage, limit)
+                    }
+                }
+                driveStorageInfo.value = DriveStorageInfo(
+                    isLoading = false,
+                    needsPermission = false,
+                    usedBytes = result.first,
+                    limitBytes = result.second,
+                    errorMessage = null
+                )
+            } catch (e: Exception) {
+                driveStorageInfo.value = DriveStorageInfo(
+                    isLoading = false,
+                    needsPermission = false,
+                    errorMessage = e.message ?: "Could not load Google Drive storage."
+                )
+            }
+        }
+    }
 
     private val prefs = application.getSharedPreferences("scanpro_prefs", Context.MODE_PRIVATE)
 
