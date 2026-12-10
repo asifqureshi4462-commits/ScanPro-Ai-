@@ -18,10 +18,11 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
-import kotlinx.coroutines.suspendCancellableCoroutine
+import com.google.firebase.auth.UserProfileChangeRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -38,18 +39,10 @@ data class UserProfile(
 /**
  * Handles authentication against Firebase.
  *
- * IMPORTANT: This class is now fail-closed. If Firebase is not configured
- * (no google-services.json) or a Firebase call fails, the user is NOT
- * silently logged in as a fake/demo account. Callers receive onError and
- * must surface it to the user.
+ * Fail-closed: If Firebase is not configured (no app/google-services.json)
+ * or a Firebase call fails, the user is NOT silently logged in.
  */
 class AuthRepository {
-
-    private val firebaseAuth: FirebaseAuth? = try {
-        FirebaseAuth.getInstance()
-    } catch (e: Exception) {
-        null
-    }
 
     private val _currentUser = MutableStateFlow<UserProfile?>(null)
     val currentUser: StateFlow<UserProfile?> = _currentUser.asStateFlow()
@@ -57,6 +50,17 @@ class AuthRepository {
     // Holds the verification ID between sendOtp() and verifyOtp()
     private var pendingVerificationId: String? = null
     private var resendToken: PhoneAuthProvider.ForceResendingToken? = null
+
+    init {
+        // Restore an already signed-in Firebase user when the app starts.
+        getAuth()?.currentUser?.let { publishUser(it) }
+    }
+
+    private fun getAuth(): FirebaseAuth? = try {
+        FirebaseAuth.getInstance()
+    } catch (e: Exception) {
+        null
+    }
 
     private fun isValidEmail(email: String): Boolean =
         Patterns.EMAIL_ADDRESS.matcher(email).matches()
@@ -66,7 +70,8 @@ class AuthRepository {
             "Add your Firebase config to app/ to enable real accounts, or continue as Guest."
 
     fun loginWithEmail(email: String, pass: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
-        if (!isValidEmail(email)) {
+        val cleanEmail = email.trim()
+        if (!isValidEmail(cleanEmail)) {
             onError("Please enter a valid email address.")
             return
         }
@@ -74,39 +79,34 @@ class AuthRepository {
             onError("Password must be at least 6 characters.")
             return
         }
-        val auth = firebaseAuth
+        val auth = getAuth()
         if (auth == null) {
             onError(firebaseUnavailableMessage())
             return
         }
-        auth.signInWithEmailAndPassword(email, pass)
+        auth.signInWithEmailAndPassword(cleanEmail, pass)
             .addOnSuccessListener { authResult ->
                 val user = authResult.user
                 if (user == null) {
                     onError("Login failed: no user returned.")
                     return@addOnSuccessListener
                 }
-                _currentUser.value = UserProfile(
-                    uid = user.uid,
-                    displayName = user.displayName ?: email.substringBefore("@").replaceFirstChar { it.uppercase() },
-                    email = user.email ?: email,
-                    photoUrl = user.photoUrl?.toString(),
-                    isPremium = false
-                )
+                publishUser(user, fallbackEmail = cleanEmail)
                 onSuccess()
             }
             .addOnFailureListener { e ->
-                // FAIL CLOSED: do not log the user in on failure.
                 onError(e.message ?: "Login failed. Please check your credentials and try again.")
             }
     }
 
     fun signupWithEmail(name: String, email: String, pass: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
-        if (name.isBlank()) {
+        val cleanName = name.trim()
+        val cleanEmail = email.trim()
+        if (cleanName.isBlank()) {
             onError("Please enter your name.")
             return
         }
-        if (!isValidEmail(email)) {
+        if (!isValidEmail(cleanEmail)) {
             onError("Please enter a valid email address.")
             return
         }
@@ -114,49 +114,45 @@ class AuthRepository {
             onError("Password must be at least 6 characters.")
             return
         }
-        val auth = firebaseAuth
+        val auth = getAuth()
         if (auth == null) {
             onError(firebaseUnavailableMessage())
             return
         }
-        auth.createUserWithEmailAndPassword(email, pass)
+        auth.createUserWithEmailAndPassword(cleanEmail, pass)
             .addOnSuccessListener { authResult ->
                 val user = authResult.user
                 if (user == null) {
                     onError("Signup failed: no user created.")
                     return@addOnSuccessListener
                 }
-                val profileUpdates = com.google.firebase.auth.UserProfileChangeRequest.Builder()
-                    .setDisplayName(name)
+                val profileUpdates = UserProfileChangeRequest.Builder()
+                    .setDisplayName(cleanName)
                     .build()
                 user.updateProfile(profileUpdates)
-                _currentUser.value = UserProfile(
-                    uid = user.uid,
-                    displayName = name,
-                    email = email,
-                    isPremium = false
-                )
-                onSuccess()
+                    .addOnCompleteListener {
+                        _currentUser.value = UserProfile(
+                            uid = user.uid,
+                            displayName = cleanName,
+                            email = user.email ?: cleanEmail,
+                            photoUrl = user.photoUrl?.toString(),
+                            isPremium = false
+                        )
+                        onSuccess()
+                    }
             }
             .addOnFailureListener { e ->
-                // FAIL CLOSED: no account created means no local session either.
                 onError(e.message ?: "Could not create account. Please try again.")
             }
     }
 
-    /**
-     * Sends a real password-reset email through Firebase Authentication.
-     * Firebase deliberately does not reveal whether the email is registered
-     * (when "email enumeration protection" is on), so a success callback
-     * means "request accepted", not "account exists".
-     */
     fun sendPasswordReset(email: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
         val cleanEmail = email.trim()
         if (!isValidEmail(cleanEmail)) {
             onError("Please enter a valid email address.")
             return
         }
-        val auth = firebaseAuth
+        val auth = getAuth()
         if (auth == null) {
             onError(firebaseUnavailableMessage())
             return
@@ -172,19 +168,17 @@ class AuthRepository {
      * Google Sign-In using Credential Manager + Firebase Authentication.
      *
      * Requires, in the Firebase console: Google provider enabled, and the
-     * app's SHA-1 added (then re-download google-services.json). The web
-     * client id is read from `default_web_client_id`, which the google-services
-     * Gradle plugin generates from google-services.json.
+     * app's SHA-1 added (then re-download google-services.json into app/).
      *
      * Returns null on success, or a user-readable error message.
      */
     suspend fun signInWithGoogle(activity: Activity): String? {
-        val auth = firebaseAuth ?: return firebaseUnavailableMessage()
+        val auth = getAuth() ?: return firebaseUnavailableMessage()
 
         val resId = activity.resources.getIdentifier("default_web_client_id", "string", activity.packageName)
         if (resId == 0) {
             return "Google Sign-In is not configured (default_web_client_id missing). " +
-                "Check that google-services.json contains a web OAuth client."
+                "Check that app/google-services.json contains a web OAuth client."
         }
         val webClientId = activity.getString(resId)
 
@@ -217,22 +211,28 @@ class AuthRepository {
         } catch (e: NoCredentialException) {
             "No Google account found on this device. Add a Google account and try again."
         } catch (e: GetCredentialException) {
-            e.message ?: "Google sign-in failed. Please try again."
+            e.message ?: "Google sign-in failed. Make sure SHA-1 & Google sign-in are enabled in Firebase Console."
         } catch (e: GoogleIdTokenParsingException) {
             "Could not read the Google account token. Please try again."
         } catch (e: Exception) {
-            // FAIL CLOSED: any Firebase/network error means no local session.
             e.message ?: "Google sign-in failed. Please try again."
         }
     }
 
-    private fun publishUser(user: FirebaseUser) {
+    private fun publishUser(user: FirebaseUser, fallbackEmail: String = "") {
+        val resolvedEmail = user.email?.takeIf { it.isNotBlank() }
+            ?: fallbackEmail.takeIf { it.isNotBlank() }
+            ?: user.phoneNumber?.let { "$it@scanpro.ai" }
+            ?: ""
+        val resolvedName = user.displayName?.takeIf { it.isNotBlank() }
+            ?: resolvedEmail.substringBefore("@").takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() }
+            ?: user.phoneNumber?.let { "User ($it)" }
+            ?: "User"
+
         _currentUser.value = UserProfile(
             uid = user.uid,
-            displayName = user.displayName
-                ?: user.email?.substringBefore("@")?.replaceFirstChar { it.uppercase() }
-                ?: "User",
-            email = user.email ?: "",
+            displayName = resolvedName,
+            email = resolvedEmail,
             photoUrl = user.photoUrl?.toString(),
             isPremium = false
         )
@@ -253,10 +253,6 @@ class AuthRepository {
         )
     }
 
-    /**
-     * Step 1 of real phone auth: sends a real SMS code via Firebase Phone Auth.
-     * Requires an Activity and a configured Firebase project (SHA-1 + Phone Auth enabled).
-     */
     fun sendOtp(
         phone: String,
         activity: Activity,
@@ -264,18 +260,18 @@ class AuthRepository {
         onAutoVerified: () -> Unit,
         onError: (String) -> Unit
     ) {
-        val auth = firebaseAuth
+        val auth = getAuth()
         if (auth == null) {
             onError(firebaseUnavailableMessage())
             return
         }
-        if (phone.isBlank() || phone.length < 8) {
-            onError("Please enter a valid phone number including country code.")
+        val cleanPhone = phone.trim().replace(" ", "")
+        if (!cleanPhone.startsWith("+") || cleanPhone.length < 10) {
+            onError("Please enter phone number with country code (e.g. +919876543210).")
             return
         }
         val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
             override fun onVerificationCompleted(credential: PhoneAuthCredential) {
-                // Android auto-retrieved the SMS code; sign in immediately.
                 signInWithPhoneCredential(credential, onAutoVerified, onError)
             }
 
@@ -291,7 +287,7 @@ class AuthRepository {
         }
 
         val options = PhoneAuthOptions.newBuilder(auth)
-            .setPhoneNumber(phone)
+            .setPhoneNumber(cleanPhone)
             .setTimeout(60L, TimeUnit.SECONDS)
             .setActivity(activity)
             .setCallbacks(callbacks)
@@ -299,13 +295,8 @@ class AuthRepository {
         PhoneAuthProvider.verifyPhoneNumber(options)
     }
 
-    /**
-     * Step 2 of real phone auth: verifies the code the user typed against the
-     * verification ID Firebase issued in sendOtp(). No code is ever accepted
-     * without a matching, server-issued verification ID.
-     */
     fun verifyOtp(phone: String, otp: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
-        val auth = firebaseAuth
+        val auth = getAuth()
         if (auth == null) {
             onError(firebaseUnavailableMessage())
             return
@@ -315,12 +306,18 @@ class AuthRepository {
             onError("Please request an OTP code first.")
             return
         }
-        if (otp.length < 4) {
-            onError("Please enter the full verification code.")
+        val cleanOtp = otp.trim()
+        if (cleanOtp.length < 6) {
+            onError("Please enter the 6-digit verification code.")
             return
         }
-        val credential = PhoneAuthProvider.getCredential(verificationId, otp)
+        val credential = PhoneAuthProvider.getCredential(verificationId, cleanOtp)
         signInWithPhoneCredential(credential, onSuccess, onError)
+    }
+
+    fun resetOtpState() {
+        pendingVerificationId = null
+        resendToken = null
     }
 
     private fun signInWithPhoneCredential(
@@ -328,7 +325,7 @@ class AuthRepository {
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) {
-        val auth = firebaseAuth ?: run {
+        val auth = getAuth() ?: run {
             onError(firebaseUnavailableMessage())
             return
         }
@@ -339,33 +336,22 @@ class AuthRepository {
                     onError("Verification failed: no user returned.")
                     return@addOnSuccessListener
                 }
-                _currentUser.value = UserProfile(
-                    uid = user.uid,
-                    displayName = user.displayName ?: "User (${user.phoneNumber ?: ""})",
-                    email = user.email ?: "${user.phoneNumber}@scanpro.ai",
-                    isPremium = false
-                )
+                publishUser(user)
                 pendingVerificationId = null
                 onSuccess()
             }
             .addOnFailureListener { e ->
-                // FAIL CLOSED: wrong/expired code never logs the user in.
                 onError(e.message ?: "Invalid or expired code. Please try again.")
             }
     }
 
     fun logout() {
-        firebaseAuth?.signOut()
+        getAuth()?.signOut()
+        pendingVerificationId = null
+        resendToken = null
         _currentUser.value = null
     }
 
-    /**
-     * NOTE: This flips a local flag only. Real entitlement checks for paid
-     * features must be verified server-side (e.g. via Firestore + a purchase
-     * receipt validated in Cloud Functions) before unlocking premium
-     * behavior anywhere that matters. This client-side flag should be
-     * treated as a UI hint only, not a security boundary.
-     */
     fun upgradeToPremium() {
         _currentUser.value = _currentUser.value?.copy(
             isPremium = true,
