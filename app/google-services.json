@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "731942222919-6hs707sojl7j6ufg2ct9ggoamv78c42c.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.asifqureshi.scanproai",
+            "certificate_hash": "cedc956eb1e86aabe0f4453367b8724e2760c8a0"
+          }
+        },
+        {
           "client_id": "731942222919-sprkvlqh57pm1mgad9c1svhmbamc92ji.apps.googleusercontent.com",
           "client_type": 3
         }
