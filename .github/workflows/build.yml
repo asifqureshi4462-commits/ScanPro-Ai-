@@ -44,14 +44,21 @@ jobs:
           echo "GEMINI_API_KEY=AIzaSyFakeKeyForCiBuildTestingOnly12345" > .env
           echo "GEMINI_API_KEY=AIzaSyFakeKeyForCiBuildTestingOnly12345" > .env.example
 
+      - name: Generate SHA Report
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew signingReport --no-daemon
+          else
+            gradle signingReport --no-daemon
+          fi
+
       - name: Build Debug APK
         run: gradle assembleDebug -x lint -x test --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-        - name: Generate SHA Report
-        run: ./gradlew signingReport
           name: ScanProAI-Debug-APK
           path: '**/build/outputs/apk/debug/*.apk'
           retention-days: 7
