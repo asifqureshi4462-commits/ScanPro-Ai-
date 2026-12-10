@@ -50,6 +50,8 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
+        - name: Generate SHA Report
+        run: ./gradlew signingReport
           name: ScanProAI-Debug-APK
           path: '**/build/outputs/apk/debug/*.apk'
           retention-days: 7
