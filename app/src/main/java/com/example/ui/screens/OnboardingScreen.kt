@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -56,7 +57,8 @@ data class OnboardingData(
 @Composable
 fun OnboardingScreen(
     onFinishOnboarding: () -> Unit,
-    onGoogleSignInClicked: () -> Unit = {}
+    onGoogleSignInClicked: () -> Unit = {},
+    isGoogleLoading: Boolean = false
 ) {
     val pages = listOf(
         OnboardingData(
@@ -150,7 +152,6 @@ fun OnboardingScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp)
                 ) {
-                    // Optimized Illustration Container without excessive empty space
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.85f)
@@ -210,7 +211,6 @@ fun OnboardingScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Page Indicator Dots
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         repeat(pages.size) { index ->
                             val isSelected = pagerState.currentPage == index
@@ -226,7 +226,6 @@ fun OnboardingScreen(
                         }
                     }
 
-                    // Next Button
                     Button(
                         onClick = {
                             coroutineScope.launch {
@@ -254,7 +253,6 @@ fun OnboardingScreen(
                     }
                 }
             } else {
-                // Screen 4: Ready to Get Started Actions
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -263,6 +261,7 @@ fun OnboardingScreen(
                 ) {
                     Button(
                         onClick = onFinishOnboarding,
+                        enabled = !isGoogleLoading,
                         shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(0xFF00D4E8),
@@ -298,17 +297,26 @@ fun OnboardingScreen(
 
                     OutlinedButton(
                         onClick = onGoogleSignInClicked,
+                        enabled = !isGoogleLoading,
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp)
                     ) {
-                        Text(
-                            text = "Continue with Google",
-                            color = textColor,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
-                        )
+                        if (isGoogleLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = Color(0xFF00D4E8)
+                            )
+                        } else {
+                            Text(
+                                text = "Continue with Google",
+                                color = textColor,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
