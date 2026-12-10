@@ -44,6 +44,15 @@ jobs:
           echo "GEMINI_API_KEY=AIzaSyFakeKeyForCiBuildTestingOnly12345" > .env
           echo "GEMINI_API_KEY=AIzaSyFakeKeyForCiBuildTestingOnly12345" > .env.example
 
+      - name: Cache Android Debug Keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.config/.android/debug.keystore
+          key: android-debug-keystore-v2
+
+      - name: Build Debug APK
+        run: gradle assembleDebug -x lint -x test --no-daemon
+
       - name: Generate SHA Report
         run: |
           if [ -f "./gradlew" ]; then
@@ -52,9 +61,6 @@ jobs:
           else
             gradle signingReport --no-daemon
           fi
-
-      - name: Build Debug APK
-        run: gradle assembleDebug -x lint -x test --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
