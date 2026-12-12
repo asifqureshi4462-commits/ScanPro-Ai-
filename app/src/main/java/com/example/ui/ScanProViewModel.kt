@@ -748,7 +748,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
 
     fun watermarkDocument(doc: ScannedDocument, watermarkText: String) {
         viewModelScope.launch {
-            val updated = doc.copy(title = "${doc.title.removeSuffix(".pdf")}_Watermarked.pdf", updatedAt = System.currentTimeMillis())
+            val updated = doc.copy(title = PdfEngine.formatScanProFileName("pdf"), updatedAt = System.currentTimeMillis())
             dao.updateDocument(updated)
             setActiveDocument(updated)
         }
@@ -787,7 +787,9 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     fun exportOcrTextToPdfAndShare(title: String, text: String) {
         viewModelScope.launch {
             val app = getApplication<Application>()
-            val pdfFile = PdfEngine.createPdfFromText(app, title, text)
+            val docsDir = File(app.filesDir, "documents").apply { if (!exists()) mkdirs() }
+            val fileName = PdfEngine.formatScanProFileName("pdf", docsDir)
+            val pdfFile = PdfEngine.createPdfFromText(app, title, text, fileName)
             val doc = ScannedDocument(
                 title = pdfFile.name,
                 filePath = pdfFile.absolutePath,
@@ -798,13 +800,13 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                 createdAt = System.currentTimeMillis()
             )
             addNewDocument(doc)
-            PdfEngine.sharePdf(app, pdfFile, title)
+            PdfEngine.sharePdf(app, pdfFile, pdfFile.name)
         }
     }
 
     fun signDocument(doc: ScannedDocument, signatureBitmap: Bitmap) {
         viewModelScope.launch {
-            val updated = doc.copy(title = "${doc.title.removeSuffix(".pdf")}_Signed.pdf", updatedAt = System.currentTimeMillis())
+            val updated = doc.copy(title = PdfEngine.formatScanProFileName("pdf"), updatedAt = System.currentTimeMillis())
             dao.updateDocument(updated)
             setActiveDocument(updated)
         }
@@ -918,8 +920,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
 
                 onProgress(0.9f, "Generating spreadsheet file (.csv)...")
                 val docsDir = File(context.filesDir, "spreadsheets").apply { if (!exists()) mkdirs() }
-                val cleanTitle = doc.title.substringBeforeLast(".").replace(" ", "_")
-                val csvFile = File(docsDir, "${cleanTitle}_Spreadsheet.csv")
+                val csvFile = File(docsDir, PdfEngine.formatScanProFileName("csv", docsDir))
                 csvFile.writeText(finalCsvContent)
 
                 val newDoc = ScannedDocument(
@@ -983,11 +984,12 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                 val fullText = docTextBuilder.toString().ifBlank { "No text content detected in document." }
                 onProgress(0.85f, "Assembling Microsoft Word (.docx) document...")
 
-                val cleanTitle = doc.title.substringBeforeLast(".").replace(" ", "_")
+                val wordDir = File(context.filesDir, "word_documents").apply { if (!exists()) mkdirs() }
                 val docxFile = PdfEngine.createDocxFile(
                     context = context,
-                    title = cleanTitle,
-                    bodyText = fullText
+                    title = doc.title.substringBeforeLast("."),
+                    bodyText = fullText,
+                    outputFileName = PdfEngine.formatScanProFileName("docx", wordDir)
                 )
 
                 val newDoc = ScannedDocument(
