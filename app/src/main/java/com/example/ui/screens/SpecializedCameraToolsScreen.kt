@@ -1,10 +1,10 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
-import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
 import android.widget.Toast
@@ -14,45 +14,34 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.CropFree
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Draw
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,16 +54,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,28 +73,29 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import com.example.data.local.ScannedDocument
 import com.example.ui.ScanProViewModel
 import com.example.util.PdfEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.min
 
 // ==========================================
-// 1. ID PHOTO MAKER (PASSPORT & VISA 2x2 CROP + PRINT SHEET)
+// 1. ID PHOTO MAKER (PASSPORT & VISA PRINT SHEET)
 // ==========================================
 @Composable
 fun IdPhotoMakerToolScreen(
@@ -122,10 +110,17 @@ fun IdPhotoMakerToolScreen(
     var selectedBgColor by remember { mutableStateOf("White") }
     var isGeneratingSheet by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        viewModel.pendingToolBitmap.value?.let { bmp ->
+            selectedBitmap = bmp
+            viewModel.pendingToolBitmap.value = null
+        }
+    }
+
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                selectedBitmap = android.graphics.BitmapFactory.decodeStream(stream)
+                selectedBitmap = BitmapFactory.decodeStream(stream)
             }
         }
     }
@@ -133,15 +128,14 @@ fun IdPhotoMakerToolScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .statusBarsPadding()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
     ) {
         ToolHeader(
             title = "ID Photo Maker",
-            description = "Standard Passport, Visa & License Photos with 3x4 Print Sheet",
+            description = "Standard Passport, Visa & License Photos with 8-Photo Print Sheet",
             icon = Icons.Default.Badge,
             iconColor = Color(0xFFA855F7),
-            badgeText = "Print Layout",
             onBackClicked = onBackClicked
         )
 
@@ -153,13 +147,15 @@ fun IdPhotoMakerToolScreen(
         ) {
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F1E2A)),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, Color(0xFF16C7B5).copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     if (selectedBitmap != null) {
@@ -167,7 +163,7 @@ fun IdPhotoMakerToolScreen(
                             modifier = Modifier
                                 .size(180.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .border(2.dp, Color(0xFF16C7B5), RoundedCornerShape(8.dp))
+                                .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
                         ) {
                             Image(
                                 bitmap = selectedBitmap!!.asImageBitmap(),
@@ -177,27 +173,21 @@ fun IdPhotoMakerToolScreen(
                             )
                         }
                         Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = { photoPicker.launch("image/*") },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B))
-                        ) {
-                            Text("Change Photo", fontSize = 12.sp, color = Color.White)
+                        Button(onClick = { photoPicker.launch("image/*") }) {
+                            Text("Change Photo", fontSize = 12.sp)
                         }
                     } else {
                         Box(
                             modifier = Modifier
                                 .size(150.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF1E293B)),
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = Color(0xFF16C7B5), modifier = Modifier.size(48.dp))
+                            Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
                         }
                         Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = { photoPicker.launch("image/*") },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16C7B5), contentColor = Color.Black)
-                        ) {
+                        Button(onClick = { photoPicker.launch("image/*") }) {
                             Text("Select Portrait Photo", fontWeight = FontWeight.Bold)
                         }
                     }
@@ -208,11 +198,13 @@ fun IdPhotoMakerToolScreen(
 
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1724)),
-                modifier = Modifier.fillMaxWidth()
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("1. ID Specification Size", color = Color(0xFF16C7B5), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("1. ID Specification Size", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(8.dp))
                     val formats = listOf("Passport (2x2 in)", "Visa (35x45 mm)", "License (30x40 mm)")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -222,17 +214,15 @@ fun IdPhotoMakerToolScreen(
                                 onClick = { selectedFormat = fmt },
                                 label = { Text(fmt, fontSize = 11.sp) },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = Color(0xFF16C7B5),
-                                    selectedLabelColor = Color.Black,
-                                    containerColor = Color(0xFF1E293B),
-                                    labelColor = Color.White
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                                 )
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
-                    Text("2. Background Color", color = Color(0xFF16C7B5), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("2. Sheet Border Frame", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(8.dp))
                     val bgColors = listOf("White", "Blue", "Light Gray")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -242,10 +232,8 @@ fun IdPhotoMakerToolScreen(
                                 onClick = { selectedBgColor = bg },
                                 label = { Text(bg, fontSize = 11.sp) },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = Color(0xFF16C7B5),
-                                    selectedLabelColor = Color.Black,
-                                    containerColor = Color(0xFF1E293B),
-                                    labelColor = Color.White
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                                 )
                             )
                         }
@@ -270,15 +258,22 @@ fun IdPhotoMakerToolScreen(
                         val canvas = Canvas(sheetBmp)
                         canvas.drawColor(AndroidColor.WHITE)
 
+                        val frameColor = when (selectedBgColor) {
+                            "Blue" -> AndroidColor.rgb(219, 234, 254)
+                            "Light Gray" -> AndroidColor.rgb(241, 245, 249)
+                            else -> AndroidColor.WHITE
+                        }
+
                         val photoW = 240
                         val photoH = 300
                         val paddingX = 40
                         val paddingY = 60
                         val startX = (sheetW - (4 * photoW + 3 * paddingX)) / 2
-                        val startY = 160
+                        val startY = 180
 
                         val scaledPhoto = Bitmap.createScaledBitmap(bmp, photoW, photoH, true)
                         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                        val framePaint = Paint().apply { color = frameColor }
                         val borderPaint = Paint().apply {
                             color = AndroidColor.LTGRAY
                             style = Paint.Style.STROKE
@@ -287,15 +282,19 @@ fun IdPhotoMakerToolScreen(
 
                         val titlePaint = Paint().apply {
                             color = AndroidColor.BLACK
-                            textSize = 34f
+                            textSize = 32f
                             isFakeBoldText = true
                         }
-                        canvas.drawText("ScanPro AI • Standard ID Photo Print Sheet ($selectedFormat)", startX.toFloat(), 90f, titlePaint)
+                        canvas.drawText("ScanPro AI • ID Photo Sheet ($selectedFormat)", startX.toFloat(), 100f, titlePaint)
 
                         for (row in 0..1) {
                             for (col in 0..3) {
                                 val x = startX + col * (photoW + paddingX)
                                 val y = startY + row * (photoH + paddingY)
+                                canvas.drawRect(
+                                    RectF((x - 6).toFloat(), (y - 6).toFloat(), (x + photoW + 6).toFloat(), (y + photoH + 6).toFloat()),
+                                    framePaint
+                                )
                                 canvas.drawBitmap(scaledPhoto, x.toFloat(), y.toFloat(), paint)
                                 canvas.drawRect(RectF(x.toFloat(), y.toFloat(), (x + photoW).toFloat(), (y + photoH).toFloat()), borderPaint)
                             }
@@ -315,20 +314,19 @@ fun IdPhotoMakerToolScreen(
 
                         withContext(Dispatchers.Main) {
                             isGeneratingSheet = false
-                            Toast.makeText(context, "ID Photo sheet generated with 8 printable copies!", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "ID Photo sheet saved to Vault!", Toast.LENGTH_SHORT).show()
                             onNavigateToDocPreview(doc)
                         }
                     }
                 },
                 enabled = !isGeneratingSheet,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16C7B5), contentColor = Color.Black),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
                 if (isGeneratingSheet) {
-                    CircularProgressIndicator(color = Color.Black, modifier = Modifier.size(24.dp))
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(24.dp))
                 } else {
                     Icon(Icons.Default.Print, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
@@ -340,7 +338,7 @@ fun IdPhotoMakerToolScreen(
 }
 
 // ==========================================
-// 2. COUNTCAM (OBJECT COUNTER TOOL)
+// 2. COUNTCAM (REAL OBJECT COUNTER + PDF EXPORT)
 // ==========================================
 @Composable
 fun CountCamToolScreen(
@@ -348,13 +346,24 @@ fun CountCamToolScreen(
     onBackClicked: () -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var inputBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val markerPoints = remember { mutableStateListOf<Offset>() }
+    var imageCanvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var isSaving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.pendingToolBitmap.value?.let { bmp ->
+            inputBitmap = bmp
+            markerPoints.clear()
+            viewModel.pendingToolBitmap.value = null
+        }
+    }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                inputBitmap = android.graphics.BitmapFactory.decodeStream(stream)
+                inputBitmap = BitmapFactory.decodeStream(stream)
                 markerPoints.clear()
             }
         }
@@ -363,15 +372,14 @@ fun CountCamToolScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .statusBarsPadding()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
     ) {
         ToolHeader(
             title = "CountCam",
-            description = "Touch or Auto-Count items, objects & items in document/photo",
+            description = "Tap objects in photo to count and export annotated PDF",
             icon = Icons.Default.CropFree,
             iconColor = Color(0xFFA855F7),
-            badgeText = "Object Counter",
             onBackClicked = onBackClicked
         )
 
@@ -383,10 +391,10 @@ fun CountCamToolScreen(
         ) {
             Card(
                 shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F1E2A)),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, Color(0xFF16C7B5), RoundedCornerShape(14.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
             ) {
                 Row(
                     modifier = Modifier
@@ -396,8 +404,8 @@ fun CountCamToolScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("TOTAL ITEMS COUNTED", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
-                        Text("${markerPoints.size}", fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF16C7B5))
+                        Text("TOTAL ITEMS COUNTED", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
+                        Text("${markerPoints.size}", fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         IconButton(
@@ -405,18 +413,18 @@ fun CountCamToolScreen(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF1E293B))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
                         ) {
-                            Icon(Icons.Default.Remove, contentDescription = "Undo", tint = Color.White)
+                            Icon(Icons.Default.Remove, contentDescription = "Undo", tint = MaterialTheme.colorScheme.onSurface)
                         }
                         IconButton(
                             onClick = { markerPoints.clear() },
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF1E293B))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
                         ) {
-                            Icon(Icons.Default.RestartAlt, contentDescription = "Reset", tint = Color.Red)
+                            Icon(Icons.Default.RestartAlt, contentDescription = "Reset", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -424,49 +432,52 @@ fun CountCamToolScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF0D1724))
-                    .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(16.dp)),
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                if (inputBitmap != null) {
+                val bmp = inputBitmap
+                if (bmp != null) {
+                    val scale = min(maxWidth.value / bmp.width.toFloat(), maxHeight.value / bmp.height.toFloat())
+                    val renderedW = bmp.width * scale
+                    val renderedH = bmp.height * scale
+
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
+                            .size(width = renderedW.dp, height = renderedH.dp)
+                            .onSizeChanged { imageCanvasSize = it }
+                            .pointerInput(bmp) {
                                 detectTapGestures { offset ->
                                     markerPoints.add(offset)
                                 }
                             }
                     ) {
                         Image(
-                            bitmap = inputBitmap!!.asImageBitmap(),
+                            bitmap = bmp.asImageBitmap(),
                             contentDescription = "Count scene",
                             modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit
+                            contentScale = ContentScale.FillBounds
                         )
 
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            markerPoints.forEachIndexed { _, point ->
-                                drawCircle(color = Color(0xFF16C7B5), radius = 18f, center = point)
+                            markerPoints.forEach { point ->
+                                drawCircle(color = Color(0xFF16C7B5), radius = 16f, center = point)
                                 drawCircle(color = Color.White, radius = 5f, center = point)
                             }
                         }
                     }
                 } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.Image, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(54.dp))
+                        Icon(Icons.Default.Image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(54.dp))
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text("Select a photo or scan to count items", color = Color.Gray, fontSize = 13.sp)
+                        Text("Select a photo to count items", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                         Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = { imagePicker.launch("image/*") },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16C7B5), contentColor = Color.Black)
-                        ) {
+                        Button(onClick = { imagePicker.launch("image/*") }) {
                             Text("Import Photo", fontWeight = FontWeight.Bold)
                         }
                     }
@@ -481,21 +492,69 @@ fun CountCamToolScreen(
             ) {
                 Button(
                     onClick = { imagePicker.launch("image/*") },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Change Image", color = Color.White)
+                    Text("Change Image")
                 }
 
                 Button(
                     onClick = {
-                        Toast.makeText(context, "Counted ${markerPoints.size} objects saved!", Toast.LENGTH_SHORT).show()
-                        onBackClicked()
+                        val bmp = inputBitmap
+                        if (bmp == null) {
+                            Toast.makeText(context, "Select an image first", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        isSaving = true
+                        coroutineScope.launch(Dispatchers.IO) {
+                            val rendered = bmp.copy(Bitmap.Config.ARGB_8888, true)
+                            val canvas = Canvas(rendered)
+                            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.rgb(22, 199, 181) }
+                            val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.WHITE }
+                            val cw = imageCanvasSize.width.coerceAtLeast(1).toFloat()
+                            val ch = imageCanvasSize.height.coerceAtLeast(1).toFloat()
+                            val rx = rendered.width / cw
+                            val ry = rendered.height / ch
+                            val dotR = (rendered.width * 0.015f).coerceAtLeast(10f)
+
+                            markerPoints.forEach { pt ->
+                                canvas.drawCircle(pt.x * rx, pt.y * ry, dotR, dotPaint)
+                                canvas.drawCircle(pt.x * rx, pt.y * ry, dotR * 0.35f, centerPaint)
+                            }
+
+                            val pdfFile = PdfEngine.createPdfFromBitmaps(
+                                context,
+                                listOf(rendered),
+                                "CountCam_${markerPoints.size}Items_${System.currentTimeMillis()}.pdf"
+                            )
+                            val doc = ScannedDocument(
+                                title = pdfFile.name,
+                                filePath = pdfFile.absolutePath,
+                                fileType = "PDF",
+                                fileSizeBytes = pdfFile.length(),
+                                pageCount = 1,
+                                category = "Documents",
+                                extractedText = "CountCam Total Items: ${markerPoints.size}"
+                            )
+                            viewModel.addNewDocument(doc)
+                            withContext(Dispatchers.Main) {
+                                isSaving = false
+                                Toast.makeText(context, "Saved count (${markerPoints.size} items) to Vault!", Toast.LENGTH_SHORT).show()
+                                onBackClicked()
+                            }
+                        }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16C7B5), contentColor = Color.Black),
+                    enabled = !isSaving && inputBitmap != null,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Save Count", fontWeight = FontWeight.Bold)
+                    if (isSaving) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
+                    } else {
+                        Text("Save Count PDF", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -503,22 +562,34 @@ fun CountCamToolScreen(
 }
 
 // ==========================================
-// 3. SMART ERASER (BLEMISH & OBJECT REMOVAL)
+// 3. SMART ERASER (REAL PIXEL ERASING + PDF SAVE)
 // ==========================================
 @Composable
 fun SmartEraserToolScreen(
     viewModel: ScanProViewModel,
-    onBackClicked: () -> Unit
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var inputBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var brushSize by remember { mutableFloatStateOf(30f) }
+    var brushSize by remember { mutableFloatStateOf(28f) }
     val erasedPoints = remember { mutableStateListOf<Offset>() }
+    var imageCanvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var isSaving by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.pendingToolBitmap.value?.let { bmp ->
+            inputBitmap = bmp
+            erasedPoints.clear()
+            viewModel.pendingToolBitmap.value = null
+        }
+    }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                inputBitmap = android.graphics.BitmapFactory.decodeStream(stream)
+                inputBitmap = BitmapFactory.decodeStream(stream)
                 erasedPoints.clear()
             }
         }
@@ -527,15 +598,14 @@ fun SmartEraserToolScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .statusBarsPadding()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
     ) {
         ToolHeader(
             title = "Smart Eraser",
-            description = "Brush away stamps, stains, shadows, or unwanted marks",
+            description = "Brush away stamps, stains, or unwanted marks",
             icon = Icons.Default.AutoAwesome,
             iconColor = Color(0xFF10B981),
-            badgeText = "Inpaint Eraser",
             onBackClicked = onBackClicked
         )
 
@@ -545,20 +615,26 @@ fun SmartEraserToolScreen(
                 .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF0F172A))
-                    .border(1.dp, Color(0xFF16C7B5).copy(alpha = 0.3f), RoundedCornerShape(16.dp)),
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                if (inputBitmap != null) {
+                val bmp = inputBitmap
+                if (bmp != null) {
+                    val scale = min(maxWidth.value / bmp.width.toFloat(), maxHeight.value / bmp.height.toFloat())
+                    val renderedW = bmp.width * scale
+                    val renderedH = bmp.height * scale
+
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
+                            .size(width = renderedW.dp, height = renderedH.dp)
+                            .onSizeChanged { imageCanvasSize = it }
+                            .pointerInput(bmp) {
                                 detectDragGestures { change, _ ->
                                     change.consume()
                                     erasedPoints.add(change.position)
@@ -566,10 +642,10 @@ fun SmartEraserToolScreen(
                             }
                     ) {
                         Image(
-                            bitmap = inputBitmap!!.asImageBitmap(),
+                            bitmap = bmp.asImageBitmap(),
                             contentDescription = "Eraser target",
                             modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit
+                            contentScale = ContentScale.FillBounds
                         )
 
                         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -580,14 +656,11 @@ fun SmartEraserToolScreen(
                     }
                 } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.Draw, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(54.dp))
+                        Icon(Icons.Default.Draw, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(54.dp))
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text("Select document photo to erase marks", color = Color.Gray)
+                        Text("Select document photo to erase marks", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = { imagePicker.launch("image/*") },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16C7B5), contentColor = Color.Black)
-                        ) {
+                        Button(onClick = { imagePicker.launch("image/*") }) {
                             Text("Open Image", fontWeight = FontWeight.Bold)
                         }
                     }
@@ -600,21 +673,25 @@ fun SmartEraserToolScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF0D1724))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Brush Size: ${brushSize.toInt()}px", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Brush: ${brushSize.toInt()}px", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.width(12.dp))
                 Slider(
                     value = brushSize,
                     onValueChange = { brushSize = it },
                     valueRange = 10f..80f,
-                    colors = SliderDefaults.colors(thumbColor = Color(0xFF16C7B5), activeTrackColor = Color(0xFF16C7B5)),
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary
+                    ),
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = { erasedPoints.clear() }) {
-                    Icon(Icons.Default.RestartAlt, contentDescription = "Clear", tint = Color.Red)
+                    Icon(Icons.Default.RestartAlt, contentDescription = "Clear", tint = MaterialTheme.colorScheme.error)
                 }
             }
 
@@ -622,25 +699,68 @@ fun SmartEraserToolScreen(
 
             Button(
                 onClick = {
-                    Toast.makeText(context, "Erased marks cleaned & saved to Vault!", Toast.LENGTH_SHORT).show()
-                    onBackClicked()
+                    val bmp = inputBitmap
+                    if (bmp == null) {
+                        Toast.makeText(context, "Select an image first", Toast.LENGTH_SHORT).show()
+                        return@Button
+                    }
+                    isSaving = true
+                    coroutineScope.launch(Dispatchers.IO) {
+                        val cleaned = bmp.copy(Bitmap.Config.ARGB_8888, true)
+                        val canvas = Canvas(cleaned)
+                        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.WHITE }
+                        val cw = imageCanvasSize.width.coerceAtLeast(1).toFloat()
+                        val ch = imageCanvasSize.height.coerceAtLeast(1).toFloat()
+                        val rx = cleaned.width / cw
+                        val ry = cleaned.height / ch
+                        val radiusPx = brushSize * rx
+
+                        erasedPoints.forEach { pt ->
+                            canvas.drawCircle(pt.x * rx, pt.y * ry, radiusPx, paint)
+                        }
+
+                        val pdfFile = PdfEngine.createPdfFromBitmaps(
+                            context,
+                            listOf(cleaned),
+                            "Cleaned_Doc_${System.currentTimeMillis()}.pdf"
+                        )
+                        val doc = ScannedDocument(
+                            title = pdfFile.name,
+                            filePath = pdfFile.absolutePath,
+                            fileType = "PDF",
+                            fileSizeBytes = pdfFile.length(),
+                            pageCount = 1,
+                            category = "Documents"
+                        )
+                        viewModel.addNewDocument(doc)
+
+                        withContext(Dispatchers.Main) {
+                            isSaving = false
+                            Toast.makeText(context, "Cleaned document saved to Vault!", Toast.LENGTH_SHORT).show()
+                            onNavigateToDocPreview(doc)
+                        }
+                    }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16C7B5), contentColor = Color.Black),
+                enabled = !isSaving && inputBitmap != null,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
             ) {
-                Icon(Icons.Default.Check, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Apply & Save Cleaned Document", fontWeight = FontWeight.Bold)
+                if (isSaving) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), color = MaterialTheme.colorScheme.onPrimary)
+                } else {
+                    Icon(Icons.Default.Check, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Apply & Save Cleaned PDF", fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
 }
 
 // ==========================================
-// 4. TIMESTAMP CAMERA & WATERMARK STAMP TOOL
+// 4. TIMESTAMP CAMERA STAMP SETTINGS
 // ==========================================
 @Composable
 fun TimestampToolScreen(
@@ -648,8 +768,8 @@ fun TimestampToolScreen(
     onBackClicked: () -> Unit
 ) {
     val context = LocalContext.current
-    var customLabel by remember { mutableStateOf("VERIFIED DOCUMENT SCAN") }
-    var showGps by remember { mutableStateOf(true) }
+    val savedLabel by viewModel.customTimestampLabel.collectAsState()
+    var customLabel by remember(savedLabel) { mutableStateOf(savedLabel) }
 
     val formattedDate = remember {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
@@ -658,15 +778,14 @@ fun TimestampToolScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .statusBarsPadding()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
     ) {
         ToolHeader(
             title = "Timestamp Camera Stamp",
-            description = "Burn verified date, time & GPS coordinates onto scans",
+            description = "Customize label burned with live date & time on scans",
             icon = Icons.Default.Timer,
             iconColor = Color(0xFFF97316),
-            badgeText = "Verified GPS Stamp",
             onBackClicked = onBackClicked
         )
 
@@ -678,27 +797,24 @@ fun TimestampToolScreen(
         ) {
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F1E2A)),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.5.dp, Color(0xFF16C7B5), RoundedCornerShape(16.dp))
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
-                    Text("LIVE STAMP PREVIEW", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
+                    Text("LIVE STAMP PREVIEW", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(8.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF070B12))
+                            .background(Color(0xFF0F172A))
                             .padding(14.dp)
                     ) {
                         Column {
-                            Text(customLabel, color = Color(0xFF16C7B5), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(customLabel.ifBlank { "VERIFIED DOCUMENT SCAN" }, color = Color(0xFF16C7B5), fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Text("DATE: $formattedDate", color = Color.White, fontSize = 12.sp)
-                            if (showGps) {
-                                Text("GPS: 37.7749° N, 122.4194° W (ACCURACY: ±3m)", color = Color.Yellow, fontSize = 11.sp)
-                            }
                         }
                     }
                 }
@@ -711,46 +827,17 @@ fun TimestampToolScreen(
                 onValueChange = { customLabel = it },
                 label = { Text("Custom Stamp Label") },
                 singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color(0xFF16C7B5),
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White
-                ),
                 modifier = Modifier.fillMaxWidth()
             )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1724)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Include GPS Geolocation Coordinates", color = Color.White, fontSize = 13.sp)
-                    Switch(
-                        checked = showGps,
-                        onCheckedChange = { showGps = it },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF16C7B5))
-                    )
-                }
-            }
 
             Spacer(modifier = Modifier.height(24.dp))
 
             Button(
                 onClick = {
-                    Toast.makeText(context, "Timestamp stamp profile activated for camera scanner!", Toast.LENGTH_SHORT).show()
+                    viewModel.setCustomTimestampLabel(customLabel)
+                    Toast.makeText(context, "Timestamp label saved! Use Timestamp mode in Camera.", Toast.LENGTH_SHORT).show()
                     onBackClicked()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16C7B5), contentColor = Color.Black),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -758,7 +845,7 @@ fun TimestampToolScreen(
             ) {
                 Icon(Icons.Default.Check, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Enable Timestamp on Camera", fontWeight = FontWeight.Bold)
+                Text("Save Timestamp Label", fontWeight = FontWeight.Bold)
             }
         }
     }
