@@ -224,17 +224,22 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
         AppDestination.SCANNER_CAMERA -> {
             ScannerCameraScreen(
                 viewModel = viewModel,
-                onCloseScanner = { currentDestination = AppDestination.MAIN_TABS },
+                onCloseScanner = {
+                    activeToolFromScanner = null
+                    currentDestination = AppDestination.MAIN_TABS
+                },
                 onNavigateToEditor = {
                     currentDestination = AppDestination.DOCUMENT_EDITOR
                 },
                 onOpenToolDedicated = { toolId ->
-                    if (toolId == "import_files_screen") {
-                        currentDestination = AppDestination.IMPORT_FILES
-                    } else {
-                        activeToolFromScanner = toolId
-                        selectedTab = 3
-                        currentDestination = AppDestination.MAIN_TABS
+                    when (toolId) {
+                        "import_files_screen" -> currentDestination = AppDestination.IMPORT_FILES
+                        "ai_chat" -> currentDestination = AppDestination.AI_CHAT
+                        else -> {
+                            activeToolFromScanner = toolId
+                            selectedTab = 3
+                            currentDestination = AppDestination.MAIN_TABS
+                        }
                     }
                 }
             )
@@ -310,10 +315,14 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
                     BottomNavWithCenterFab(
                         selectedTab = selectedTab,
                         onTabSelected = { tab ->
+                            activeToolFromScanner = null
                             selectedTab = tab
                             currentDestination = AppDestination.MAIN_TABS
                         },
-                        onCenterScanClicked = { currentDestination = AppDestination.SCANNER_CAMERA }
+                        onCenterScanClicked = {
+                            activeToolFromScanner = null
+                            currentDestination = AppDestination.SCANNER_CAMERA
+                        }
                     )
                 }
             ) { padding ->
@@ -394,8 +403,14 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
                     bottomBar = {
                         BottomNavWithCenterFab(
                             selectedTab = selectedTab,
-                            onTabSelected = { selectedTab = it },
-                            onCenterScanClicked = { currentDestination = AppDestination.SCANNER_CAMERA }
+                            onTabSelected = {
+                                activeToolFromScanner = null
+                                selectedTab = it
+                            },
+                            onCenterScanClicked = {
+                                activeToolFromScanner = null
+                                currentDestination = AppDestination.SCANNER_CAMERA
+                            }
                         )
                     }
                 ) { innerPadding ->
@@ -411,7 +426,10 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
                                 onNavigateToScan = { currentDestination = AppDestination.SCANNER_CAMERA },
                                 onNavigateToAiChat = { currentDestination = AppDestination.AI_CHAT },
                                 onNavigateToDocPreview = openDocumentDedicated,
-                                onNavigateToTools = { selectedTab = 3 },
+                                onNavigateToTools = {
+                                    activeToolFromScanner = null
+                                    selectedTab = 3
+                                },
                                 onImportFileClicked = { currentDestination = AppDestination.IMPORT_FILES },
                                 onNavigateToProfile = { selectedTab = 4 }
                             )
@@ -425,7 +443,8 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
                                 viewModel = viewModel,
                                 initialToolId = activeToolFromScanner,
                                 onNavigateToDocPreview = openDocumentDedicated,
-                                onNavigateToCamera = { currentDestination = AppDestination.SCANNER_CAMERA }
+                                onNavigateToCamera = { currentDestination = AppDestination.SCANNER_CAMERA },
+                                onNavigateToAiChat = { currentDestination = AppDestination.AI_CHAT }
                             )
 
                             4 -> ProfileScreen(
