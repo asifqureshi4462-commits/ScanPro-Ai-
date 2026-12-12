@@ -6,7 +6,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
-import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PointF
@@ -455,7 +454,6 @@ fun DocumentEditorScreen(
         }
     }
 
-    // Instant Hardware GPU ColorFilter — recomposes immediately whenever pageItems[currentSafeIndex] changes
     val liveColorFilter = remember(
         currentPage.filterMode,
         currentPage.brightness,
@@ -485,7 +483,6 @@ fun DocumentEditorScreen(
         }
     }
 
-    // DEDICATED CROP SCREEN
     if (isDedicatedCropScreenOpen) {
         DedicatedCropViewScreen(
             sourceBitmap = currentPage.originalBitmap,
@@ -507,7 +504,6 @@ fun DocumentEditorScreen(
         return
     }
 
-    // REAL SIGNATURE PAD DIALOG
     if (showSignatureDialog) {
         AlertDialog(
             onDismissRequest = { showSignatureDialog = false },
@@ -655,7 +651,6 @@ fun DocumentEditorScreen(
         )
     }
 
-    // OCR EXTRACTED TEXT RESULT DIALOG
     if (extractedOcrText != null) {
         AlertDialog(
             onDismissRequest = { extractedOcrText = null },
@@ -706,7 +701,6 @@ fun DocumentEditorScreen(
         )
     }
 
-    // Rename Dialog
     if (isRenamingTitle) {
         AlertDialog(
             onDismissRequest = { isRenamingTitle = false },
@@ -742,7 +736,6 @@ fun DocumentEditorScreen(
         )
     }
 
-    // Delete Page Dialog
     if (showDeleteConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirmDialog = false },
@@ -782,7 +775,6 @@ fun DocumentEditorScreen(
         )
     }
 
-    // Add Page Dialog
     if (showAddPageSourceDialog) {
         AlertDialog(
             onDismissRequest = { showAddPageSourceDialog = false },
@@ -821,7 +813,6 @@ fun DocumentEditorScreen(
         )
     }
 
-    // MANAGE PAGES DIALOG
     if (showPageManagerDialog) {
         AlertDialog(
             onDismissRequest = { showPageManagerDialog = false },
@@ -942,7 +933,6 @@ fun DocumentEditorScreen(
         )
     }
 
-    // MAIN SCREEN CONTENT
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1130,7 +1120,7 @@ fun DocumentEditorScreen(
                 }
             }
 
-            // Real-Time Adjust Sliders Panel (Updates immutable pageItems entry so GPU renders instantly)
+            // Real-Time Adjust Sliders Panel
             AnimatedVisibility(
                 visible = showAdjustSliders,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
@@ -1171,7 +1161,7 @@ fun DocumentEditorScreen(
                         Text("Brightness", color = Color.White, fontSize = 11.sp, modifier = Modifier.width(75.dp))
                         Slider(
                             value = currentPage.brightness,
-                            onValueChange = { val newVal ->
+                            onValueChange = { newVal ->
                                 pageItems[currentSafeIndex] = currentPage.copy(brightness = newVal)
                             },
                             valueRange = -80f..80f,
@@ -1185,7 +1175,7 @@ fun DocumentEditorScreen(
                         Text("Contrast", color = Color.White, fontSize = 11.sp, modifier = Modifier.width(75.dp))
                         Slider(
                             value = currentPage.contrast,
-                            onValueChange = { val newVal ->
+                            onValueChange = { newVal ->
                                 pageItems[currentSafeIndex] = currentPage.copy(contrast = newVal)
                             },
                             valueRange = 0.5f..2.0f,
@@ -1199,7 +1189,7 @@ fun DocumentEditorScreen(
                         Text("Saturation", color = Color.White, fontSize = 11.sp, modifier = Modifier.width(75.dp))
                         Slider(
                             value = currentPage.saturation,
-                            onValueChange = { val newVal ->
+                            onValueChange = { newVal ->
                                 pageItems[currentSafeIndex] = currentPage.copy(saturation = newVal)
                             },
                             valueRange = 0f..2.0f,
@@ -1211,7 +1201,7 @@ fun DocumentEditorScreen(
                 }
             }
 
-            // 3. INSTANT FILTER STRIP (Replaces item in pageItems so preview updates in 0ms!)
+            // 3. INSTANT FILTER STRIP
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1413,7 +1403,6 @@ fun DocumentEditorScreen(
             }
         }
 
-        // Loading overlay for OCR extraction
         if (isExtractingOcr) {
             Box(
                 modifier = Modifier
