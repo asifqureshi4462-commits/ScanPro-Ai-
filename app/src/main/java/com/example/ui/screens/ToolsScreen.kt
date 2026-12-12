@@ -16,11 +16,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,7 +30,6 @@ import androidx.compose.material.icons.filled.BrandingWatermark
 import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.CropFree
@@ -41,16 +37,12 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
-import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FormatListNumbered
-import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Slideshow
@@ -63,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -96,7 +89,8 @@ fun ToolsScreen(
     viewModel: ScanProViewModel,
     initialToolId: String? = null,
     onNavigateToDocPreview: (ScannedDocument) -> Unit,
-    onNavigateToCamera: () -> Unit
+    onNavigateToCamera: () -> Unit,
+    onNavigateToAiChat: () -> Unit = {}
 ) {
     var activeToolId by remember(initialToolId) { mutableStateOf(initialToolId) }
 
@@ -138,7 +132,8 @@ fun ToolsScreen(
 
             "smart_eraser", "restore_photo" -> SmartEraserToolScreen(
                 viewModel = viewModel,
-                onBackClicked = { activeToolId = null }
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
             )
 
             "timestamp" -> TimestampToolScreen(
@@ -244,7 +239,7 @@ fun ToolsScreen(
 
             "id_cards", "id_card_scan", "passport_scan" -> SpecializedScanToolScreen(
                 title = "ID & Passport Scanner",
-                description = "Scan Front & Back sides into single PDF ID",
+                description = "Combine Front & Back sides into one PDF",
                 icon = Icons.Default.Badge,
                 viewModel = viewModel,
                 onBackClicked = { activeToolId = null },
@@ -259,7 +254,7 @@ fun ToolsScreen(
 
             "whiteboard", "scan_whiteboard" -> SpecializedScanToolScreen(
                 title = "Whiteboard Capture",
-                description = "Glare & shadow reduction for boards",
+                description = "Capture & save whiteboard notes as PDF",
                 icon = Icons.Default.CameraAlt,
                 viewModel = viewModel,
                 onBackClicked = { activeToolId = null },
@@ -272,6 +267,7 @@ fun ToolsScreen(
             }
 
             "ai_chat" -> {
+                onNavigateToAiChat()
                 activeToolId = null
             }
 
@@ -287,17 +283,17 @@ fun ToolsScreen(
     }
 
     val allTools = listOf(
-        DedicatedToolItem("scan_code", "Scan Code", "Real QR & Barcode ML Kit scanner", "UTILITIES", Icons.Default.QrCodeScanner, Color(0xFF16C7B5)),
+        DedicatedToolItem("scan_code", "Scan Code", "Real QR & Barcode ML Kit scanner", "UTILITIES", Icons.Default.QrCodeScanner, Color(0xFF0D9488)),
         DedicatedToolItem("pdf_to_excel", "PDF → Excel", "Real AI Table & Column Extraction", "CONVERT", Icons.Default.TableChart, Color(0xFF10B981)),
         DedicatedToolItem("pdf_to_word", "PDF → Word", "Real DOCX OpenXML Document Engine", "CONVERT", Icons.Default.Description, Color(0xFF2563EB)),
         DedicatedToolItem("question_set", "Question Set", "Extract questions from test papers", "OCR", Icons.Default.Description, Color(0xFFA855F7)),
         DedicatedToolItem("id_photo_maker", "ID Photo Maker", "Standard passport photo print sheet", "SCAN", Icons.Default.Badge, Color(0xFFA855F7)),
-        DedicatedToolItem("timestamp", "Timestamp Stamp", "Burn date, time & GPS on scans", "SCAN", Icons.Default.Timer, Color(0xFFF97316)),
+        DedicatedToolItem("timestamp", "Timestamp Stamp", "Burn date & time on scans", "SCAN", Icons.Default.Timer, Color(0xFFF97316)),
         DedicatedToolItem("smart_eraser", "Smart Eraser", "Inpaint & remove unwanted marks", "ENHANCE", Icons.Default.AutoAwesome, Color(0xFF10B981)),
-        DedicatedToolItem("count_cam", "CountCam", "Count objects via camera touch", "ENHANCE", Icons.Default.CropFree, Color(0xFFA855F7)),
-        DedicatedToolItem("book", "Book Scan", "Curve flattening & thumb removal", "SCAN", Icons.Default.Book, Color(0xFF8B5CF6)),
+        DedicatedToolItem("count_cam", "CountCam", "Count objects via photo touch", "ENHANCE", Icons.Default.CropFree, Color(0xFFA855F7)),
+        DedicatedToolItem("book", "Book Scan", "Curve flattening & clean enhancement", "SCAN", Icons.Default.Book, Color(0xFF8B5CF6)),
         DedicatedToolItem("whiteboard", "Whiteboard", "Reflection & glare reduction", "SCAN", Icons.Default.CameraAlt, Color(0xFF10B981)),
-        DedicatedToolItem("id_cards", "ID Cards", "Front & Back auto alignment", "SCAN", Icons.Default.Badge, Color(0xFFEC4899)),
+        DedicatedToolItem("id_cards", "ID Cards", "Front & Back on single PDF page", "SCAN", Icons.Default.Badge, Color(0xFFEC4899)),
         DedicatedToolItem("scan_doc", "Document Scan", "Live edge detection camera scanner", "SCAN", Icons.Default.DocumentScanner, Color(0xFF06B6D4)),
         DedicatedToolItem("slides", "Slides", "Presentation slide sequence scan", "SCAN", Icons.Default.Slideshow, Color(0xFF2563EB)),
 
@@ -310,7 +306,7 @@ fun ToolsScreen(
         DedicatedToolItem("compress", "Compress PDF", "Shrink size up to 70%", "PDF", Icons.Default.Compress, Color(0xFF14B8A6)),
         DedicatedToolItem("protect", "Protect PDF", "Encrypt PDF with PIN passcode", "PDF", Icons.Default.Lock, Color(0xFFF59E0B)),
         DedicatedToolItem("unlock", "Unlock PDF", "Remove PDF password protection", "PDF", Icons.Default.LockOpen, Color(0xFF10B981)),
-        DedicatedToolItem("watermark", "Watermark PDF", "Stamp custom security text overlay", "PDF", Icons.Default.BrandingWatermark, Color(0xFF22D3EE)),
+        DedicatedToolItem("watermark", "Watermark PDF", "Stamp custom security text overlay", "PDF", Icons.Default.BrandingWatermark, Color(0xFF0891B2)),
         DedicatedToolItem("rotate", "Rotate Pages", "Adjust page orientation", "PDF", Icons.Default.RotateRight, Color(0xFF6366F1)),
         DedicatedToolItem("delete_pages", "Delete Pages", "Remove unwanted pages", "PDF", Icons.Default.DeleteSweep, Color(0xFFEF4444)),
         DedicatedToolItem("rearrange_pages", "Rearrange Pages", "Reorder PDF page sequence", "PDF", Icons.Default.FormatListNumbered, Color(0xFF8B5CF6)),
@@ -333,9 +329,7 @@ fun ToolsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .background(MaterialTheme.colorScheme.background)
             .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp)
@@ -343,12 +337,12 @@ fun ToolsScreen(
         Text(
             text = "Tools",
             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-            color = Color.White
+            color = MaterialTheme.colorScheme.onBackground
         )
         Text(
             text = "Pick a tool. Everything runs directly on your device.",
             style = MaterialTheme.typography.bodySmall,
-            color = Color(0xFF94A3B8)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -356,18 +350,42 @@ fun ToolsScreen(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search tools (word, excel, sign, stamp, qr...)") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF16C7B5)) },
+            placeholder = {
+                Text(
+                    "Search tools (word, excel, sign, stamp, qr...)",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
             trailingIcon = {
                 if (query.isNotEmpty()) {
                     IconButton(onClick = { query = "" }) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear search", tint = Color.White)
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Clear search",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+            ),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -377,7 +395,7 @@ fun ToolsScreen(
             Text(
                 text = "No tool found for \"$query\".",
                 fontSize = 14.sp,
-                color = Color(0xFF94A3B8),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 24.dp)
             )
         }
@@ -387,7 +405,7 @@ fun ToolsScreen(
                 text = category,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF16C7B5),
+                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
             )
 
@@ -402,12 +420,12 @@ fun ToolsScreen(
                         rowTools.forEach { tool ->
                             Card(
                                 shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F1E2A)),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
                                     .heightIn(min = 118.dp)
-                                    .border(1.dp, Color(0xFF16C7B5).copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                                     .clickable { activeToolId = tool.id }
                             ) {
                                 Column(
@@ -432,7 +450,7 @@ fun ToolsScreen(
                                         Text(
                                             tool.title,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color.White,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             fontSize = 14.sp,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
@@ -441,7 +459,7 @@ fun ToolsScreen(
                                         Text(
                                             tool.description,
                                             fontSize = 12.sp,
-                                            color = Color(0xFF94A3B8),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 3,
                                             overflow = TextOverflow.Ellipsis
                                         )
