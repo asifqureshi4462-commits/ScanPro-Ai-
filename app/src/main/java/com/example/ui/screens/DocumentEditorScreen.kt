@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.PointF
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -31,6 +36,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,6 +60,7 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
@@ -62,6 +69,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ManageHistory
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.RotateLeft
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.TextFields
@@ -74,7 +82,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -85,7 +92,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -102,14 +108,17 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.ScannedDocument
@@ -135,20 +144,19 @@ data class FilterOption(
 
 data class EditablePageItem(
     val originalBitmap: Bitmap,
-    val displayBitmap: Bitmap, // Scaled down for 60fps instant UI response
-    val thumbnailBitmap: Bitmap, // Tiny bitmap for bottom strip
-    var filterMode: DocumentFilterMode = DocumentFilterMode.ORIGINAL,
-    var brightness: Float = 0f,
-    var contrast: Float = 1f,
-    var saturation: Float = 1f,
-    var quad: DocumentQuad = OpenCvDocumentDetector.defaultQuad()
+    val displayBitmap: Bitmap,
+    val thumbnailBitmap: Bitmap,
+    val filterMode: DocumentFilterMode = DocumentFilterMode.ORIGINAL,
+    val brightness: Float = 0f,
+    val contrast: Float = 1f,
+    val saturation: Float = 1f,
+    val quad: DocumentQuad = OpenCvDocumentDetector.defaultQuad()
 )
 
 private fun createOptimizedBitmaps(original: Bitmap): Pair<Bitmap, Bitmap> {
     val origW = original.width
     val origH = original.height
 
-    // 1. Display bitmap (max 1080px for smooth rendering)
     val maxDisplay = 1080
     val displayScale = if (origW > maxDisplay || origH > maxDisplay) {
         maxDisplay.toFloat() / max(origW, origH)
@@ -163,7 +171,6 @@ private fun createOptimizedBitmaps(original: Bitmap): Pair<Bitmap, Bitmap> {
         original
     }
 
-    // 2. Thumbnail bitmap (120px for instant filter strip scrolling)
     val thumbScale = 120f / max(origW, origH)
     val thumbW = max(20, (origW * thumbScale).toInt())
     val thumbH = max(20, (origH * thumbScale).toInt())
@@ -172,7 +179,6 @@ private fun createOptimizedBitmaps(original: Bitmap): Pair<Bitmap, Bitmap> {
     return Pair(displayBmp, thumbBmp)
 }
 
-// Ultra-fast Hardware GPU Shader ColorMatrix Builder
 fun getGpuColorMatrix(
     filterMode: DocumentFilterMode,
     brightness: Float,
@@ -277,7 +283,6 @@ fun getGpuColorMatrix(
         }
     }
 
-    // Apply Live Fine-Tune Adjustments
     if (brightness != 0f || contrast != 1f || saturation != 1f) {
         val t = (1.0f - contrast) * 128f + brightness
         val adjMatrix = ColorMatrix(
@@ -313,16 +318,16 @@ fun DocumentEditorScreen(
     val scope = rememberCoroutineScope()
 
     val capturedBitmaps by viewModel.capturedBitmaps.collectAsState()
+    val ocrLanguage by viewModel.ocrLanguage.collectAsState()
     val pageItems = remember { mutableStateListOf<EditablePageItem>() }
 
-    // Initialize optimized non-destructive page models
     LaunchedEffect(capturedBitmaps.size) {
         if (capturedBitmaps.isNotEmpty()) {
             if (pageItems.isEmpty()) {
-                capturedBitmaps.forEach { bmp ->
-                    val (dispBmp, thumbBmp) = createOptimizedBitmaps(bmp)
-                    val detected = OpenCvDocumentDetector.detectDocumentEdges(bmp)
-                    pageItems.add(
+                withContext(Dispatchers.IO) {
+                    val created = capturedBitmaps.map { bmp ->
+                        val (dispBmp, thumbBmp) = createOptimizedBitmaps(bmp)
+                        val detected = OpenCvDocumentDetector.detectDocumentEdges(bmp)
                         EditablePageItem(
                             originalBitmap = bmp,
                             displayBitmap = dispBmp,
@@ -330,14 +335,18 @@ fun DocumentEditorScreen(
                             filterMode = DocumentFilterMode.ORIGINAL,
                             quad = detected
                         )
-                    )
+                    }
+                    withContext(Dispatchers.Main) {
+                        pageItems.addAll(created)
+                    }
                 }
             } else if (capturedBitmaps.size > pageItems.size) {
-                for (i in pageItems.size until capturedBitmaps.size) {
-                    val bmp = capturedBitmaps[i]
-                    val (dispBmp, thumbBmp) = createOptimizedBitmaps(bmp)
-                    val detected = OpenCvDocumentDetector.detectDocumentEdges(bmp)
-                    pageItems.add(
+                val startIdx = pageItems.size
+                withContext(Dispatchers.IO) {
+                    val added = (startIdx until capturedBitmaps.size).map { i ->
+                        val bmp = capturedBitmaps[i]
+                        val (dispBmp, thumbBmp) = createOptimizedBitmaps(bmp)
+                        val detected = OpenCvDocumentDetector.detectDocumentEdges(bmp)
                         EditablePageItem(
                             originalBitmap = bmp,
                             displayBitmap = dispBmp,
@@ -345,7 +354,10 @@ fun DocumentEditorScreen(
                             filterMode = DocumentFilterMode.ORIGINAL,
                             quad = detected
                         )
-                    )
+                    }
+                    withContext(Dispatchers.Main) {
+                        pageItems.addAll(added)
+                    }
                 }
             }
         }
@@ -372,6 +384,17 @@ fun DocumentEditorScreen(
     val currentPage = pageItems[currentSafeIndex]
 
     var isDedicatedCropScreenOpen by remember { mutableStateOf(false) }
+    var isRenderingExport by remember { mutableStateOf(false) }
+
+    // Signature Pad Dialog State
+    var showSignatureDialog by remember { mutableStateOf(false) }
+    var signaturePoints by remember { mutableStateOf(listOf<Offset>()) }
+    var signaturePadSize by remember { mutableStateOf(IntSize.Zero) }
+    var signatureInkColor by remember { mutableStateOf(Color(0xFF0F172A)) }
+
+    // OCR Extract Text Dialog State
+    var isExtractingOcr by remember { mutableStateOf(false) }
+    var extractedOcrText by remember { mutableStateOf<String?>(null) }
 
     val defaultName = remember {
         val dateStr = SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.getDefault()).format(Date())
@@ -432,7 +455,7 @@ fun DocumentEditorScreen(
         }
     }
 
-    // INSTANT 60FPS HARDWARE GPU FILTER
+    // Instant Hardware GPU ColorFilter — recomposes immediately whenever pageItems[currentSafeIndex] changes
     val liveColorFilter = remember(
         currentPage.filterMode,
         currentPage.brightness,
@@ -454,14 +477,15 @@ fun DocumentEditorScreen(
     }
 
     BackHandler {
-        if (isDedicatedCropScreenOpen) {
-            isDedicatedCropScreenOpen = false
-        } else {
-            onBackToCamera()
+        when {
+            isDedicatedCropScreenOpen -> isDedicatedCropScreenOpen = false
+            showSignatureDialog -> showSignatureDialog = false
+            extractedOcrText != null -> extractedOcrText = null
+            else -> onBackToCamera()
         }
     }
 
-    // DEDICATED SCREENSHOT 2 CROP SCREEN
+    // DEDICATED CROP SCREEN
     if (isDedicatedCropScreenOpen) {
         DedicatedCropViewScreen(
             sourceBitmap = currentPage.originalBitmap,
@@ -481,6 +505,205 @@ fun DocumentEditorScreen(
             }
         )
         return
+    }
+
+    // REAL SIGNATURE PAD DIALOG
+    if (showSignatureDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignatureDialog = false },
+            containerColor = Color(0xFF0F172A),
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Draw Signature", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(Color(0xFF0F172A), Color(0xFF1D4ED8), Color(0xFFDC2626)).forEach { col ->
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(col)
+                                    .border(
+                                        width = if (signatureInkColor == col) 2.5.dp else 1.dp,
+                                        color = if (signatureInkColor == col) Color(0xFF16C7B5) else Color.White,
+                                        shape = CircleShape
+                                    )
+                                    .clickable { signatureInkColor = col }
+                            )
+                        }
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(190.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White)
+                            .border(2.dp, Color(0xFF16C7B5), RoundedCornerShape(12.dp))
+                            .onSizeChanged { signaturePadSize = it }
+                            .pointerInput(Unit) {
+                                detectDragGestures { change, _ ->
+                                    change.consume()
+                                    signaturePoints = signaturePoints + change.position
+                                }
+                            }
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            for (i in 0 until signaturePoints.size - 1) {
+                                val a = signaturePoints[i]
+                                val b = signaturePoints[i + 1]
+                                if ((a - b).getDistance() < 90f) {
+                                    drawLine(
+                                        color = signatureInkColor,
+                                        start = a,
+                                        end = b,
+                                        strokeWidth = 6f
+                                    )
+                                }
+                            }
+                        }
+                        if (signaturePoints.isEmpty()) {
+                            Text(
+                                "Sign here with your finger",
+                                color = Color.Gray,
+                                fontSize = 12.sp,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { signaturePoints = emptyList() }) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Clear", color = Color(0xFFEF4444))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (signaturePoints.size < 2) {
+                            Toast.makeText(context, "Please draw your signature first", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        val padW = signaturePadSize.width.coerceAtLeast(1).toFloat()
+                        val padH = signaturePadSize.height.coerceAtLeast(1).toFloat()
+                        val ptsSnapshot = signaturePoints.toList()
+                        val inkArgb = signatureInkColor.toArgb()
+
+                        scope.launch(Dispatchers.IO) {
+                            val signedBmp = currentPage.originalBitmap.copy(Bitmap.Config.ARGB_8888, true)
+                            val canvas = AndroidCanvas(signedBmp)
+
+                            val stampW = signedBmp.width * 0.34f
+                            val stampH = stampW * (padH / padW)
+                            val stampLeft = signedBmp.width - stampW - (signedBmp.width * 0.05f)
+                            val stampTop = signedBmp.height - stampH - (signedBmp.height * 0.05f)
+
+                            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = inkArgb
+                                strokeWidth = (signedBmp.width * 0.006f).coerceAtLeast(4f)
+                                strokeCap = Paint.Cap.ROUND
+                            }
+
+                            for (i in 0 until ptsSnapshot.size - 1) {
+                                val a = ptsSnapshot[i]
+                                val b = ptsSnapshot[i + 1]
+                                if ((a - b).getDistance() < 90f) {
+                                    val x1 = stampLeft + (a.x / padW) * stampW
+                                    val y1 = stampTop + (a.y / padH) * stampH
+                                    val x2 = stampLeft + (b.x / padW) * stampW
+                                    val y2 = stampTop + (b.y / padH) * stampH
+                                    canvas.drawLine(x1, y1, x2, y2, paint)
+                                }
+                            }
+
+                            val (newDisp, newThumb) = createOptimizedBitmaps(signedBmp)
+                            withContext(Dispatchers.Main) {
+                                pageItems[currentSafeIndex] = currentPage.copy(
+                                    originalBitmap = signedBmp,
+                                    displayBitmap = newDisp,
+                                    thumbnailBitmap = newThumb
+                                )
+                                viewModel.updateCapturedBitmap(currentSafeIndex, signedBmp)
+                                signaturePoints = emptyList()
+                                showSignatureDialog = false
+                                Toast.makeText(context, "Signature stamped on page!", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16C7B5), contentColor = Color.Black)
+                ) {
+                    Text("Apply Signature", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignatureDialog = false }) {
+                    Text("Cancel", color = Color.Gray)
+                }
+            }
+        )
+    }
+
+    // OCR EXTRACTED TEXT RESULT DIALOG
+    if (extractedOcrText != null) {
+        AlertDialog(
+            onDismissRequest = { extractedOcrText = null },
+            containerColor = Color(0xFF0F172A),
+            title = { Text("Extracted Text (Page ${currentSafeIndex + 1})", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(extractedOcrText ?: "", color = Color(0xFFE2E8F0), fontSize = 13.sp, lineHeight = 19.sp)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val txt = extractedOcrText.orEmpty()
+                        viewModel.exportOcrTextToPdfAndShare("${documentTitle}_OCR", txt)
+                        extractedOcrText = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16C7B5), contentColor = Color.Black)
+                ) {
+                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save PDF", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("OCR Text", extractedOcrText))
+                            Toast.makeText(context, "Copied to clipboard!", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, tint = Color(0xFF16C7B5), modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Copy", color = Color(0xFF16C7B5))
+                    }
+                    TextButton(onClick = { extractedOcrText = null }) {
+                        Text("Close", color = Color.Gray)
+                    }
+                }
+            }
+        )
     }
 
     // Rename Dialog
@@ -720,457 +943,502 @@ fun DocumentEditorScreen(
     }
 
     // MAIN SCREEN CONTENT
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0A0E17))
             .statusBarsPadding()
     ) {
-        // 1. TOP TOOLBAR
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. TOP TOOLBAR
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = onBackToCamera) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(4.dp))
-
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            tempRenameText = documentTitle
-                            isRenamingTitle = true
-                        }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                    modifier = Modifier.weight(1f)
                 ) {
+                    IconButton(onClick = onBackToCamera) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                tempRenameText = documentTitle
+                                isRenamingTitle = true
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = documentTitle,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Rename",
+                            tint = Color(0xFF94A3B8),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                TextButton(onClick = { showAddPageSourceDialog = true }) {
                     Text(
-                        text = documentTitle,
-                        color = Color.White,
+                        text = "Add",
+                        color = Color(0xFF16C7B5),
                         fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = "Rename",
-                        tint = Color(0xFF94A3B8),
-                        modifier = Modifier.size(16.dp)
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
 
-            TextButton(
-                onClick = { showAddPageSourceDialog = true }
-            ) {
-                Text(
-                    text = "Add",
-                    color = Color(0xFF16C7B5),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // 2. CENTRAL DOCUMENT DISPLAY CANVAS (CLEAN PHOTO PREVIEW - NO CROP BORDER)
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 2.dp),
-            contentAlignment = Alignment.Center
-        ) {
+            // 2. CENTRAL DOCUMENT DISPLAY CANVAS
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black),
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
-                // Instant 60fps Display
-                Image(
-                    bitmap = currentPage.displayBitmap.asImageBitmap(),
-                    contentDescription = "Document Scan",
-                    colorFilter = liveColorFilter,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            // Floating Controls: [Remove] | [ ◀ 1/3 ▶ ] | [Compare]
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.7f))
-                        .clickable { showDeleteConfirmDialog = true }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Remove", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    Image(
+                        bitmap = currentPage.displayBitmap.asImageBitmap(),
+                        contentDescription = "Document Scan",
+                        colorFilter = liveColorFilter,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color.Black.copy(alpha = 0.7f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.ChevronLeft,
-                            contentDescription = "Prev",
-                            tint = if (currentSafeIndex > 0) Color.White else Color.Gray,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clickable(enabled = currentSafeIndex > 0) {
-                                    currentPageIndex--
-                                }
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "${currentSafeIndex + 1}/${pageItems.size}",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = "Next",
-                            tint = if (currentSafeIndex < pageItems.size - 1) Color.White else Color.Gray,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clickable(enabled = currentSafeIndex < pageItems.size - 1) {
-                                    currentPageIndex++
-                                }
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isCompareModeActive) Color(0xFF16C7B5) else Color.Black.copy(alpha = 0.7f))
-                        .clickable { isCompareModeActive = !isCompareModeActive }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Compare,
-                            contentDescription = null,
-                            tint = if (isCompareModeActive) Color.Black else Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Compare",
-                            color = if (isCompareModeActive) Color.Black else Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-        }
-
-        // Real-Time Adjust Sliders Panel
-        AnimatedVisibility(
-            visible = showAdjustSliders,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0F1E2A))
-                    .border(1.dp, Color(0xFF16C7B5).copy(alpha = 0.3f), RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-            ) {
+                // Floating Controls: [Remove] | [ ◀ 1/3 ▶ ] | [Compare]
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Fine-Tune Adjustments", color = Color(0xFF16C7B5), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(
-                            onClick = {
-                                currentPage.brightness = 0f
-                                currentPage.contrast = 1f
-                                currentPage.saturation = 1f
-                            }
-                        ) {
-                            Text("Reset", color = Color.Gray, fontSize = 11.sp)
-                        }
-                        IconButton(onClick = { showAdjustSliders = false }, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
-                        }
-                    }
-                }
-
-                // 1. Brightness Slider
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Brightness", color = Color.White, fontSize = 11.sp, modifier = Modifier.width(75.dp))
-                    Slider(
-                        value = currentPage.brightness,
-                        onValueChange = { currentPage.brightness = it },
-                        valueRange = -80f..80f,
-                        colors = SliderDefaults.colors(thumbColor = Color(0xFF16C7B5), activeTrackColor = Color(0xFF16C7B5)),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text("${currentPage.brightness.toInt()}", color = Color.Gray, fontSize = 11.sp, modifier = Modifier.width(32.dp), textAlign = TextAlign.End)
-                }
-
-                // 2. Contrast Slider
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Contrast", color = Color.White, fontSize = 11.sp, modifier = Modifier.width(75.dp))
-                    Slider(
-                        value = currentPage.contrast,
-                        onValueChange = { currentPage.contrast = it },
-                        valueRange = 0.5f..2.0f,
-                        colors = SliderDefaults.colors(thumbColor = Color(0xFF16C7B5), activeTrackColor = Color(0xFF16C7B5)),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(String.format(Locale.US, "%.1f", currentPage.contrast), color = Color.Gray, fontSize = 11.sp, modifier = Modifier.width(32.dp), textAlign = TextAlign.End)
-                }
-
-                // 3. Saturation Slider
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Saturation", color = Color.White, fontSize = 11.sp, modifier = Modifier.width(75.dp))
-                    Slider(
-                        value = currentPage.saturation,
-                        onValueChange = { currentPage.saturation = it },
-                        valueRange = 0f..2.0f,
-                        colors = SliderDefaults.colors(thumbColor = Color(0xFF16C7B5), activeTrackColor = Color(0xFF16C7B5)),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(String.format(Locale.US, "%.1f", currentPage.saturation), color = Color.Gray, fontSize = 11.sp, modifier = Modifier.width(32.dp), textAlign = TextAlign.End)
-                }
-            }
-        }
-
-        // 3. ULTRA-FAST INSTANT FILTER STRIP (Uses tiny thumbnailBitmap for 0ms lag)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF070B12))
-                .padding(vertical = 8.dp)
-        ) {
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                itemsIndexed(filterOptions) { _, filter ->
-                    val isSelected = currentPage.filterMode == filter.mode
-
-                    val thumbFilter = remember(filter.mode) {
-                        ColorFilter.colorMatrix(getGpuColorMatrix(filter.mode, 0f, 1f, 1f))
-                    }
-
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    Box(
                         modifier = Modifier
-                            .clickable {
-                                currentPage.filterMode = filter.mode
-                            }
-                            .padding(2.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
+                            .clickable { showDeleteConfirmDialog = true }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 62.dp, height = 48.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .border(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) Color(0xFF16C7B5) else Color.White.copy(alpha = 0.2f),
-                                    shape = RoundedCornerShape(6.dp)
-                                )
-                        ) {
-                            Image(
-                                bitmap = currentPage.thumbnailBitmap.asImageBitmap(),
-                                contentDescription = filter.name,
-                                colorFilter = thumbFilter,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
                             )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Remove", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
 
-                            if (isSelected) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(Color(0xFF16C7B5).copy(alpha = 0.25f))
-                                )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(20.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronLeft,
+                                contentDescription = "Prev",
+                                tint = if (currentSafeIndex > 0) Color.White else Color.Gray,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clickable(enabled = currentSafeIndex > 0) {
+                                        currentPageIndex--
+                                    }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "${currentSafeIndex + 1}/${pageItems.size}",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = "Next",
+                                tint = if (currentSafeIndex < pageItems.size - 1) Color.White else Color.Gray,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clickable(enabled = currentSafeIndex < pageItems.size - 1) {
+                                        currentPageIndex++
+                                    }
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isCompareModeActive) Color(0xFF16C7B5) else Color.Black.copy(alpha = 0.78f))
+                            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
+                            .clickable { isCompareModeActive = !isCompareModeActive }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Compare,
+                                contentDescription = null,
+                                tint = if (isCompareModeActive) Color.Black else Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Compare",
+                                color = if (isCompareModeActive) Color.Black else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Real-Time Adjust Sliders Panel (Updates immutable pageItems entry so GPU renders instantly)
+            AnimatedVisibility(
+                visible = showAdjustSliders,
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0F1E2A))
+                        .border(1.dp, Color(0xFF16C7B5).copy(alpha = 0.3f), RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Fine-Tune Adjustments", color = Color(0xFF16C7B5), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = {
+                                    pageItems[currentSafeIndex] = currentPage.copy(
+                                        brightness = 0f,
+                                        contrast = 1f,
+                                        saturation = 1f
+                                    )
+                                }
+                            ) {
+                                Text("Reset", color = Color.Gray, fontSize = 11.sp)
+                            }
+                            IconButton(onClick = { showAdjustSliders = false }, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
                             }
                         }
+                    }
 
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Text(
-                            text = filter.name,
-                            fontSize = 10.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isSelected) Color(0xFF16C7B5) else Color(0xFF94A3B8)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Brightness", color = Color.White, fontSize = 11.sp, modifier = Modifier.width(75.dp))
+                        Slider(
+                            value = currentPage.brightness,
+                            onValueChange = { val newVal ->
+                                pageItems[currentSafeIndex] = currentPage.copy(brightness = newVal)
+                            },
+                            valueRange = -80f..80f,
+                            colors = SliderDefaults.colors(thumbColor = Color(0xFF16C7B5), activeTrackColor = Color(0xFF16C7B5)),
+                            modifier = Modifier.weight(1f)
                         )
+                        Text("${currentPage.brightness.toInt()}", color = Color.Gray, fontSize = 11.sp, modifier = Modifier.width(32.dp), textAlign = TextAlign.End)
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Contrast", color = Color.White, fontSize = 11.sp, modifier = Modifier.width(75.dp))
+                        Slider(
+                            value = currentPage.contrast,
+                            onValueChange = { val newVal ->
+                                pageItems[currentSafeIndex] = currentPage.copy(contrast = newVal)
+                            },
+                            valueRange = 0.5f..2.0f,
+                            colors = SliderDefaults.colors(thumbColor = Color(0xFF16C7B5), activeTrackColor = Color(0xFF16C7B5)),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(String.format(Locale.US, "%.1f", currentPage.contrast), color = Color.Gray, fontSize = 11.sp, modifier = Modifier.width(32.dp), textAlign = TextAlign.End)
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Saturation", color = Color.White, fontSize = 11.sp, modifier = Modifier.width(75.dp))
+                        Slider(
+                            value = currentPage.saturation,
+                            onValueChange = { val newVal ->
+                                pageItems[currentSafeIndex] = currentPage.copy(saturation = newVal)
+                            },
+                            valueRange = 0f..2.0f,
+                            colors = SliderDefaults.colors(thumbColor = Color(0xFF16C7B5), activeTrackColor = Color(0xFF16C7B5)),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(String.format(Locale.US, "%.1f", currentPage.saturation), color = Color.Gray, fontSize = 11.sp, modifier = Modifier.width(32.dp), textAlign = TextAlign.End)
+                    }
+                }
+            }
+
+            // 3. INSTANT FILTER STRIP (Replaces item in pageItems so preview updates in 0ms!)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF070B12))
+                    .padding(vertical = 8.dp)
+            ) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    itemsIndexed(filterOptions) { _, filter ->
+                        val isSelected = currentPage.filterMode == filter.mode
+
+                        val thumbFilter = remember(filter.mode) {
+                            ColorFilter.colorMatrix(getGpuColorMatrix(filter.mode, 0f, 1f, 1f))
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clickable {
+                                    isCompareModeActive = false
+                                    pageItems[currentSafeIndex] = currentPage.copy(filterMode = filter.mode)
+                                }
+                                .padding(2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 62.dp, height = 48.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .border(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) Color(0xFF16C7B5) else Color.White.copy(alpha = 0.2f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                            ) {
+                                Image(
+                                    bitmap = currentPage.thumbnailBitmap.asImageBitmap(),
+                                    contentDescription = filter.name,
+                                    colorFilter = thumbFilter,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color(0xFF16C7B5).copy(alpha = 0.25f))
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            Text(
+                                text = filter.name,
+                                fontSize = 10.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSelected) Color(0xFF16C7B5) else Color(0xFF94A3B8)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. BOTTOM EDITING TOOLS DOCK
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF04070D))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    EditingDockItem(
+                        icon = Icons.Default.PhotoCamera,
+                        label = "Retake",
+                        onClick = onBackToCamera
+                    )
+
+                    EditingDockItem(
+                        icon = Icons.Default.RotateLeft,
+                        label = "Left",
+                        onClick = {
+                            val matrix = Matrix().apply { postRotate(-90f) }
+                            val rotatedOrig = Bitmap.createBitmap(
+                                currentPage.originalBitmap, 0, 0,
+                                currentPage.originalBitmap.width, currentPage.originalBitmap.height,
+                                matrix, true
+                            )
+                            val (newDisp, newThumb) = createOptimizedBitmaps(rotatedOrig)
+                            pageItems[currentSafeIndex] = currentPage.copy(
+                                originalBitmap = rotatedOrig,
+                                displayBitmap = newDisp,
+                                thumbnailBitmap = newThumb
+                            )
+                            viewModel.updateCapturedBitmap(currentSafeIndex, rotatedOrig)
+                        }
+                    )
+
+                    EditingDockItem(
+                        icon = Icons.Default.Crop,
+                        label = "Crop",
+                        onClick = { isDedicatedCropScreenOpen = true }
+                    )
+
+                    EditingDockItem(
+                        icon = Icons.Default.Tune,
+                        label = "Adjust",
+                        onClick = { showAdjustSliders = !showAdjustSliders }
+                    )
+
+                    EditingDockItem(
+                        icon = Icons.Default.TextFields,
+                        label = "Extract Text",
+                        onClick = {
+                            if (isExtractingOcr) return@EditingDockItem
+                            isExtractingOcr = true
+                            scope.launch(Dispatchers.IO) {
+                                val text = viewModel.geminiService.extractTextFromImage(
+                                    currentPage.displayBitmap,
+                                    ocrLanguage
+                                )
+                                withContext(Dispatchers.Main) {
+                                    isExtractingOcr = false
+                                    extractedOcrText = text
+                                }
+                            }
+                        }
+                    )
+
+                    EditingDockItem(
+                        icon = Icons.Default.Draw,
+                        label = "Sign",
+                        onClick = {
+                            signaturePoints = emptyList()
+                            showSignatureDialog = true
+                        }
+                    )
+
+                    EditingDockItem(
+                        icon = Icons.Default.ManageHistory,
+                        label = "Manage Pages",
+                        onClick = { showPageManagerDialog = true }
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 6.dp)
+                            .size(width = 54.dp, height = 38.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF16C7B5))
+                            .clickable(enabled = !isRenderingExport) {
+                                isRenderingExport = true
+                                val snapshot = pageItems.toList()
+                                scope.launch(Dispatchers.IO) {
+                                    val renderedPages = snapshot.map { item ->
+                                        val base: Bitmap = if (item.filterMode == DocumentFilterMode.ORIGINAL) {
+                                            item.originalBitmap
+                                        } else {
+                                            OpenCvDocumentDetector.applyFilter(item.originalBitmap, item.filterMode)
+                                        }
+                                        OpenCvDocumentDetector.applyAdjustments(
+                                            bitmap = base,
+                                            brightness = item.brightness,
+                                            contrast = item.contrast,
+                                            exposure = 0f
+                                        )
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        isRenderingExport = false
+                                        onProceedToExport(renderedPages, documentTitle)
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isRenderingExport) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.Black, strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Confirm / Next",
+                                tint = Color.Black,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // 4. BOTTOM EDITING TOOLS DOCK
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF04070D))
-                .navigationBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 8.dp)
-        ) {
-            Row(
+        // Loading overlay for OCR extraction
+        if (isExtractingOcr) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.6f)),
+                contentAlignment = Alignment.Center
             ) {
-                EditingDockItem(
-                    icon = Icons.Default.PhotoCamera,
-                    label = "Retake",
-                    onClick = onBackToCamera
-                )
-
-                EditingDockItem(
-                    icon = Icons.Default.RotateLeft,
-                    label = "Left",
-                    onClick = {
-                        val matrix = Matrix().apply { postRotate(-90f) }
-                        val rotatedOrig = Bitmap.createBitmap(
-                            currentPage.originalBitmap, 0, 0,
-                            currentPage.originalBitmap.width, currentPage.originalBitmap.height,
-                            matrix, true
-                        )
-                        val (newDisp, newThumb) = createOptimizedBitmaps(rotatedOrig)
-                        pageItems[currentSafeIndex] = currentPage.copy(
-                            originalBitmap = rotatedOrig,
-                            displayBitmap = newDisp,
-                            thumbnailBitmap = newThumb
-                        )
-                    }
-                )
-
-                EditingDockItem(
-                    icon = Icons.Default.Crop,
-                    label = "Crop",
-                    onClick = {
-                        isDedicatedCropScreenOpen = true
-                    }
-                )
-
-                EditingDockItem(
-                    icon = Icons.Default.Tune,
-                    label = "Adjust",
-                    onClick = { showAdjustSliders = !showAdjustSliders }
-                )
-
-                EditingDockItem(
-                    icon = Icons.Default.TextFields,
-                    label = "Extract Text",
-                    onClick = {
-                        val tempDoc = ScannedDocument(
-                            title = documentTitle,
-                            filePath = "",
-                            fileType = "PDF"
-                        )
-                        viewModel.runAiOcrOnDocument(tempDoc)
-                        onExtractTextClicked(tempDoc)
-                    }
-                )
-
-                EditingDockItem(
-                    icon = Icons.Default.Draw,
-                    label = "Sign",
-                    onClick = {
-                        Toast.makeText(context, "Sign tool: add e-signature stamp", Toast.LENGTH_SHORT).show()
-                    }
-                )
-
-                EditingDockItem(
-                    icon = Icons.Default.ManageHistory,
-                    label = "Manage Pages",
-                    onClick = { showPageManagerDialog = true }
-                )
-
-                Box(
-                    modifier = Modifier
-                        .padding(start = 6.dp)
-                        .size(width = 54.dp, height = 38.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF16C7B5))
-                        .clickable {
-                            val renderedPages = pageItems.map { item ->
-                                val base: Bitmap = if (item.filterMode == DocumentFilterMode.ORIGINAL) {
-                                    item.originalBitmap
-                                } else {
-                                    OpenCvDocumentDetector.applyFilter(item.originalBitmap, item.filterMode)
-                                }
-                                OpenCvDocumentDetector.applyAdjustments(
-                                    bitmap = base,
-                                    brightness = item.brightness,
-                                    contrast = item.contrast,
-                                    exposure = 0f
-                                )
-                            }
-                            onProceedToExport(renderedPages, documentTitle)
-                        },
-                    contentAlignment = Alignment.Center
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A))
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = "Confirm / Next",
-                        tint = Color.Black,
-                        modifier = Modifier.size(26.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        CircularProgressIndicator(color = Color(0xFF16C7B5))
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("Extracting text from scan...", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
     }
 }
 
-// ==========================================
-// DEDICATED SCREENSHOT 2 CROP SCREEN (ACCURATE ASPECT RATIO CROP)
-// ==========================================
 @Composable
 fun DedicatedCropViewScreen(
     sourceBitmap: Bitmap,
