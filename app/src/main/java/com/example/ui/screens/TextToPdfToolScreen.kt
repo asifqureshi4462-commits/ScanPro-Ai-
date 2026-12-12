@@ -85,7 +85,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -121,6 +120,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.example.data.local.ScannedDocument
 import com.example.ui.ScanProViewModel
+import com.example.util.PdfEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -254,18 +254,19 @@ fun TextToPdfToolScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var docTitle by remember { mutableStateOf("Untitled_Document") }
+    val defaultTitle = remember {
+        PdfEngine.formatScanProFileName("pdf").removeSuffix(".pdf")
+    }
+    var docTitle by remember { mutableStateOf(defaultTitle) }
     var isRenaming by remember { mutableStateOf(false) }
     var renameBuffer by remember { mutableStateOf(docTitle) }
 
     var textFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     val lineStyles = remember { mutableStateMapOf<Int, LineFormat>() }
 
-    // Undo / Redo Stacks
     val undoStack = remember { mutableStateListOf<TextFieldValue>() }
     val redoStack = remember { mutableStateListOf<TextFieldValue>() }
 
-    // Global Document Settings
     var fontFamilyOption by remember { mutableStateOf(WordFontFamilyOption.SANS) }
     var globalFontSizeSp by remember { mutableFloatStateOf(14f) }
     var pageSize by remember { mutableStateOf(WordPageSize.A4) }
@@ -273,7 +274,6 @@ fun TextToPdfToolScreen(
     var creamPaper by remember { mutableStateOf(false) }
     var includeHeaderFooter by remember { mutableStateOf(true) }
 
-    // UI States
     var isPreviewMode by remember { mutableStateOf(false) }
     var showFindReplace by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
@@ -310,7 +310,6 @@ fun TextToPdfToolScreen(
         val oldText = textFieldValue.text
         if (recordUndo && oldText != newValue.text) {
             pushUndo(textFieldValue)
-            // Shift styles if newline was added at cursor
             val oldLines = oldText.count { it == '\n' }
             val newLines = newValue.text.count { it == '\n' }
             if (newLines > oldLines) {
@@ -522,7 +521,7 @@ fun TextToPdfToolScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        // 1. TOP APP BAR (Fits cleanly on any phone width)
+        // 1. TOP APP BAR
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 2.dp,
@@ -613,7 +612,7 @@ fun TextToPdfToolScreen(
             }
         }
 
-        // 2. STATS + TEMPLATES + FIND + AI BAR (Horizontal Scroll -> Never clips on mobile)
+        // 2. STATS + TEMPLATES + FIND + AI BAR
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -834,7 +833,7 @@ fun TextToPdfToolScreen(
             }
         }
 
-        // 4. MS WORD FORMATTING TOOLBAR (100% Scrollable, Zero Screen Overflow)
+        // 4. MS WORD FORMATTING TOOLBAR
         if (!isPreviewMode) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -849,7 +848,6 @@ fun TextToPdfToolScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    // Headings: Normal, H1, H2, H3
                     WordHeadingLevel.values().forEach { lvl ->
                         val sel = activeStyle.heading == lvl
                         FormatTextPill(
@@ -861,7 +859,6 @@ fun TextToPdfToolScreen(
 
                     ToolbarDivider()
 
-                    // Bold, Italic, Underline, Strikethrough
                     FormatIconBtn(Icons.Default.FormatBold, "Bold", activeStyle.isBold) {
                         updateCurrentLineStyle { it.copy(isBold = !it.isBold) }
                     }
@@ -877,7 +874,6 @@ fun TextToPdfToolScreen(
 
                     ToolbarDivider()
 
-                    // Font Size - / +
                     FormatTextPill("A-", false) {
                         val next = (activeStyle.fontSizeSp - 2f).coerceAtLeast(10f)
                         globalFontSizeSp = next
@@ -897,7 +893,6 @@ fun TextToPdfToolScreen(
 
                     ToolbarDivider()
 
-                    // Alignment
                     FormatIconBtn(Icons.AutoMirrored.Filled.FormatAlignLeft, "Left", activeStyle.align == TextAlign.Start) {
                         updateCurrentLineStyle { it.copy(align = TextAlign.Start) }
                     }
@@ -910,7 +905,6 @@ fun TextToPdfToolScreen(
 
                     ToolbarDivider()
 
-                    // Lists & Blocks
                     FormatIconBtn(Icons.AutoMirrored.Filled.FormatListBulleted, "Bullet", false) {
                         insertPrefixOnCurrentLine("• ")
                     }
@@ -936,7 +930,6 @@ fun TextToPdfToolScreen(
 
                     ToolbarDivider()
 
-                    // Text Colors
                     listOf(
                         Color(0xFF0F172A),
                         Color(0xFF1D4ED8),
@@ -962,7 +955,6 @@ fun TextToPdfToolScreen(
 
                     ToolbarDivider()
 
-                    // Highlight Colors
                     listOf(
                         Color.Transparent,
                         Color(0xFFFEF08A),
@@ -1124,7 +1116,7 @@ fun TextToPdfToolScreen(
             }
         }
 
-        // 6. BOTTOM EXPORT DOCK (PDF | WORD .DOCX | TXT — Fits cleanly on any screen)
+        // 6. BOTTOM EXPORT DOCK
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 4.dp,
@@ -1237,8 +1229,8 @@ fun TextToPdfToolScreen(
                         isExporting = true
                         scope.launch(Dispatchers.IO) {
                             val dir = File(context.filesDir, "documents").apply { if (!exists()) mkdirs() }
-                            val safe = docTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Document" }
-                            val txtFile = File(dir, "${safe}_${System.currentTimeMillis()}.txt")
+                            val fileName = PdfEngine.formatScanProFileName("txt", dir)
+                            val txtFile = File(dir, fileName)
                             txtFile.writeText(textFieldValue.text)
                             val doc = ScannedDocument(
                                 title = txtFile.name,
@@ -1464,8 +1456,8 @@ private fun exportRichPdf(
     pdfDoc.finishPage(current.first)
 
     val dir = File(context.filesDir, "documents").apply { if (!exists()) mkdirs() }
-    val safe = title.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Document" }
-    val outFile = File(dir, "${safe}_${System.currentTimeMillis()}.pdf")
+    val fileName = PdfEngine.formatScanProFileName("pdf", dir)
+    val outFile = File(dir, fileName)
     FileOutputStream(outFile).use { pdfDoc.writeTo(it) }
     pdfDoc.close()
     return outFile to pageNum
@@ -1481,8 +1473,8 @@ private fun exportRichDocx(
     includeHeaderFooter: Boolean
 ): File {
     val dir = File(context.filesDir, "word_documents").apply { if (!exists()) mkdirs() }
-    val safe = title.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Document" }
-    val docxFile = File(dir, "${safe}_${System.currentTimeMillis()}.docx")
+    val fileName = PdfEngine.formatScanProFileName("docx", dir)
+    val docxFile = File(dir, fileName)
 
     fun esc(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
