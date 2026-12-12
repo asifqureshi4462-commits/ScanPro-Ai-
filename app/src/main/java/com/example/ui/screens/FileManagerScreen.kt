@@ -1,14 +1,19 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.accounts.Account
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,46 +36,40 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TableChart
-import androidx.compose.material.icons.filled.Unarchive
-import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -81,8 +80,10 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -96,8 +97,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.example.data.local.ScannedDocument
+import com.example.ui.DriveFileItem
 import com.example.ui.ScanProViewModel
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -107,6 +115,124 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+
+private const val DRIVE_READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+
+private val SUPPORTED_DOC_EXTENSIONS = setOf(
+    "pdf", "doc", "docx", "txt", "rtf",
+    "xls", "xlsx", "csv", "ppt", "pptx",
+    "jpg", "jpeg", "png", "webp",
+    "json", "html", "xml", "zip", "epub"
+)
+
+private fun hasDeviceStorageAccess(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+}
+
+private fun findSdCardRoots(context: Context): List<File> {
+    val roots = mutableListOf<File>()
+    val externalDirs = context.getExternalFilesDirs(null)
+    // Index 0 is primary internal storage; index 1+ are removable SD cards / USB volumes
+    externalDirs.drop(1).forEach { dir ->
+        if (dir != null) {
+            val path = dir.absolutePath
+            val androidIdx = path.indexOf("/Android/")
+            val volumeRoot = if (androidIdx > 0) File(path.substring(0, androidIdx)) else dir
+            if (volumeRoot.exists() && volumeRoot.canRead()) {
+                roots.add(volumeRoot)
+            }
+        }
+    }
+    return roots
+}
+
+private fun scanDirectoryForDocuments(
+    roots: List<File>,
+    categoryLabel: String,
+    maxDepth: Int = 3
+): List<ScannedDocument> {
+    val results = mutableListOf<ScannedDocument>()
+
+    fun walk(dir: File, depth: Int) {
+        if (depth > maxDepth || !dir.exists() || !dir.isDirectory) return
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            if (child.name.startsWith(".")) continue
+            if (child.isDirectory) {
+                if (child.name.equals("Android", ignoreCase = true)) continue
+                walk(child, depth + 1)
+            } else if (child.isFile && child.length() > 0L) {
+                val ext = child.extension.lowercase(Locale.US)
+                if (ext in SUPPORTED_DOC_EXTENSIONS) {
+                    val syntheticId = -((child.absolutePath.hashCode().toLong() and 0x7FFFFFFFL) + 1L)
+                    results.add(
+                        ScannedDocument(
+                            id = syntheticId,
+                            title = child.name,
+                            filePath = child.absolutePath,
+                            fileType = ext.uppercase(Locale.US),
+                            fileSizeBytes = child.length(),
+                            pageCount = 1,
+                            category = categoryLabel,
+                            createdAt = child.lastModified(),
+                            updatedAt = child.lastModified()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    roots.forEach { walk(it, 0) }
+    return results.sortedByDescending { it.updatedAt }
+}
+
+private fun attachReadableTextIfNeeded(doc: ScannedDocument): ScannedDocument {
+    if (!doc.extractedText.isNullOrBlank()) return doc
+    val file = File(doc.filePath)
+    if (!file.exists()) return doc
+    val ext = doc.fileType.uppercase(Locale.US)
+    return try {
+        when {
+            ext in setOf("TXT", "CSV", "JSON", "HTML", "XML", "RTF") -> {
+                val content = file.readText().take(60_000)
+                doc.copy(extractedText = content)
+            }
+            ext == "DOCX" -> {
+                val sb = StringBuilder()
+                ZipInputStream(FileInputStream(file)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (entry.name == "word/document.xml") {
+                            val xml = zis.bufferedReader().readText()
+                            val plain = xml
+                                .replace(Regex("</w:p>"), "\n")
+                                .replace(Regex("<[^>]+>"), "")
+                                .replace("&amp;", "&")
+                                .replace("&lt;", "<")
+                                .replace("&gt;", ">")
+                            sb.append(plain.trim())
+                            break
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+                if (sb.isNotBlank()) doc.copy(extractedText = sb.toString()) else doc
+            }
+            else -> doc
+        }
+    } catch (_: Exception) {
+        doc
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -118,11 +244,13 @@ fun FileManagerScreen(
     val context = LocalContext.current
     val searchQuery by viewModel.searchQuery.collectAsState()
     val isGridView by viewModel.viewModeGrid.collectAsState()
-    val documents by viewModel.documents.collectAsState()
+    val appDocuments by viewModel.documents.collectAsState()
+    val currentUser by viewModel.currentUser.collectAsState()
+    val driveFilesState by viewModel.driveFilesState.collectAsState()
 
-    var activeStorageTab by remember { mutableStateOf(0) } // 0: Internal, 1: SD Card, 2: Recent, 3: Downloads, 4: Favorites, 5: Cloud
-    var selectedFileTypeFilter by remember { mutableStateOf("All") } // All, PDF, Word, Excel, PPT, Image, Code, ZIP, EPUB
-    var sortOrder by remember { mutableStateOf("Date") } // Date, Name, Size, Type
+    var activeStorageTab by remember { mutableIntStateOf(0) } // 0: Internal, 1: SD Card, 2: Recent, 3: Downloads, 4: Favorites, 5: Google Drive
+    var selectedFileTypeFilter by remember { mutableStateOf("All") }
+    var sortOrder by remember { mutableStateOf("Date") }
     var showSortMenu by remember { mutableStateOf(false) }
 
     var selectedForMulti by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -131,48 +259,228 @@ fun FileManagerScreen(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var folderNameInput by remember { mutableStateOf("") }
 
-    val fileTypesList = listOf("All", "PDF", "Word", "Excel", "PPT", "Image", "Code", "ZIP", "EPUB")
+    var hasStoragePerm by remember { mutableStateOf(hasDeviceStorageAccess(context)) }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
 
-    // Filter documents based on storage tab, file type filter, search query & sort
-    val filteredDocs = remember(documents, activeStorageTab, selectedFileTypeFilter, searchQuery, sortOrder) {
-        var list = documents
+    var internalFiles by remember { mutableStateOf<List<ScannedDocument>>(emptyList()) }
+    var sdCardFiles by remember { mutableStateOf<List<ScannedDocument>>(emptyList()) }
+    var sdCardAvailable by remember { mutableStateOf(false) }
+    var downloadFiles by remember { mutableStateOf<List<ScannedDocument>>(emptyList()) }
+    var isScanningStorage by remember { mutableStateOf(false) }
 
-        // Tab filter
-        when (activeStorageTab) {
-            2 -> list = list.sortedByDescending { it.updatedAt } // Recent
-            4 -> list = list.filter { it.isFavorite } // Favorites
-            5 -> list = list.filter { it.category == "Cloud Folder" } // Cloud
+    var cachedDriveToken by remember { mutableStateOf<String?>(null) }
+    var isOpeningDriveFile by remember { mutableStateOf(false) }
+
+    val isGoogleUser = currentUser?.authProvider == "google"
+
+    val allFilesSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        hasStoragePerm = hasDeviceStorageAccess(context)
+        refreshTrigger++
+    }
+
+    val legacyStoragePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasStoragePerm = granted
+        refreshTrigger++
+    }
+
+    fun requestStoragePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${context.packageName}")
+                )
+                allFilesSettingsLauncher.launch(intent)
+            } catch (_: Exception) {
+                val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                allFilesSettingsLauncher.launch(fallback)
+            }
+        } else {
+            legacyStoragePermLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
+    }
 
-        // Format filter
-        if (selectedFileTypeFilter != "All") {
-            list = list.filter { doc ->
-                val ext = doc.fileType.uppercase()
-                when (selectedFileTypeFilter) {
-                    "PDF" -> ext.contains("PDF")
-                    "Word" -> ext.contains("DOC") || ext.contains("TXT") || ext.contains("RTF")
-                    "Excel" -> ext.contains("XLS") || ext.contains("CSV")
-                    "PPT" -> ext.contains("PPT")
-                    "Image" -> ext.contains("JPG") || ext.contains("PNG") || ext.contains("WEBP") || ext.contains("JPEG")
-                    "Code" -> ext.contains("JSON") || ext.contains("HTML") || ext.contains("XML")
-                    "ZIP" -> ext.contains("ZIP")
-                    "EPUB" -> ext.contains("EPUB")
-                    else -> true
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val activity = context as? Activity
+        if (result.resultCode == Activity.RESULT_OK && result.data != null && activity != null) {
+            try {
+                val authResult = Identity.getAuthorizationClient(activity)
+                    .getAuthorizationResultFromIntent(result.data)
+                val token = authResult.accessToken
+                if (!token.isNullOrBlank()) {
+                    cachedDriveToken = token
+                    viewModel.fetchGoogleDriveFiles(token)
+                } else {
+                    viewModel.setDriveFilesError("Google Drive permission was not granted.", needsPermission = true)
+                }
+            } catch (e: Exception) {
+                viewModel.setDriveFilesError(e.message ?: "Google Drive authorization failed.", needsPermission = true)
+            }
+        } else {
+            viewModel.setDriveFilesError("Google Drive permission cancelled.", needsPermission = true)
+        }
+    }
+
+    fun requestDriveFiles(promptIfNeeded: Boolean) {
+        val activity = context as? Activity ?: return
+        val email = currentUser?.email.orEmpty()
+        val builder = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(DRIVE_READ_SCOPE)))
+        if (email.isNotBlank() && email.contains("@")) {
+            builder.setAccount(Account(email, "com.google"))
+        }
+        val authRequest = builder.build()
+
+        viewModel.setDriveFilesLoading(true)
+        Identity.getAuthorizationClient(activity)
+            .authorize(authRequest)
+            .addOnSuccessListener { authResult ->
+                if (authResult.hasResolution()) {
+                    if (promptIfNeeded) {
+                        val pendingIntent = authResult.pendingIntent
+                        if (pendingIntent != null) {
+                            viewModel.setDriveFilesLoading(false)
+                            driveConsentLauncher.launch(
+                                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                            )
+                        } else {
+                            viewModel.setDriveFilesError("Tap Connect Google Drive to view files.", needsPermission = true)
+                        }
+                    } else {
+                        viewModel.setDriveFilesError(null, needsPermission = true)
+                    }
+                } else {
+                    val token = authResult.accessToken
+                    if (!token.isNullOrBlank()) {
+                        cachedDriveToken = token
+                        viewModel.fetchGoogleDriveFiles(token)
+                    } else {
+                        viewModel.setDriveFilesError("Tap Connect Google Drive to view files.", needsPermission = true)
+                    }
                 }
             }
-        }
+            .addOnFailureListener { e ->
+                viewModel.setDriveFilesError(if (promptIfNeeded) e.message else null, needsPermission = true)
+            }
+    }
 
-        // Search
-        if (searchQuery.isNotBlank()) {
-            list = list.filter { it.title.contains(searchQuery, ignoreCase = true) }
+    // Scan real device folders when Internal, SD Card, or Downloads tab is active
+    LaunchedEffect(activeStorageTab, hasStoragePerm, refreshTrigger) {
+        if (!hasStoragePerm) {
+            hasStoragePerm = hasDeviceStorageAccess(context)
         }
+        if (activeStorageTab == 0 || activeStorageTab == 1 || activeStorageTab == 3) {
+            isScanningStorage = true
+            withContext(Dispatchers.IO) {
+                when (activeStorageTab) {
+                    0 -> {
+                        val docsFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+                        internalFiles = if (hasStoragePerm && docsFolder.exists()) {
+                            scanDirectoryForDocuments(listOf(docsFolder), "Internal")
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    1 -> {
+                        val sdRoots = findSdCardRoots(context)
+                        sdCardAvailable = sdRoots.isNotEmpty()
+                        sdCardFiles = if (hasStoragePerm && sdRoots.isNotEmpty()) {
+                            scanDirectoryForDocuments(sdRoots, "SD Card")
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    3 -> {
+                        val dlFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                        downloadFiles = if (hasStoragePerm && dlFolder.exists()) {
+                            scanDirectoryForDocuments(listOf(dlFolder), "Downloads")
+                        } else {
+                            emptyList()
+                        }
+                    }
+                }
+            }
+            isScanningStorage = false
+        }
+    }
 
-        // Sorting
+    LaunchedEffect(activeStorageTab, currentUser?.uid, isGoogleUser) {
+        if (activeStorageTab == 5 && isGoogleUser) {
+            requestDriveFiles(promptIfNeeded = false)
+        }
+    }
+
+    val fileTypesList = listOf("All", "PDF", "Word", "Excel", "PPT", "Image", "Code", "ZIP", "EPUB")
+
+    fun matchesTypeAndSearch(title: String, fileType: String): Boolean {
+        if (selectedFileTypeFilter != "All") {
+            val ext = fileType.uppercase(Locale.US)
+            val match = when (selectedFileTypeFilter) {
+                "PDF" -> ext.contains("PDF")
+                "Word" -> ext.contains("DOC") || ext.contains("TXT") || ext.contains("RTF")
+                "Excel" -> ext.contains("XLS") || ext.contains("CSV") || ext.contains("SHEET")
+                "PPT" -> ext.contains("PPT") || ext.contains("PRESENTATION")
+                "Image" -> ext.contains("JPG") || ext.contains("PNG") || ext.contains("WEBP") || ext.contains("JPEG")
+                "Code" -> ext.contains("JSON") || ext.contains("HTML") || ext.contains("XML")
+                "ZIP" -> ext.contains("ZIP")
+                "EPUB" -> ext.contains("EPUB")
+                else -> true
+            }
+            if (!match) return false
+        }
+        if (searchQuery.isNotBlank() && !title.contains(searchQuery, ignoreCase = true)) {
+            return false
+        }
+        return true
+    }
+
+    val activeLocalDocs = remember(
+        activeStorageTab,
+        internalFiles,
+        sdCardFiles,
+        appDocuments,
+        downloadFiles,
+        selectedFileTypeFilter,
+        searchQuery,
+        sortOrder
+    ) {
+        val base = when (activeStorageTab) {
+            0 -> internalFiles
+            1 -> sdCardFiles
+            2 -> appDocuments.sortedByDescending { it.updatedAt } // Recent = App created/edited docs
+            3 -> downloadFiles
+            4 -> appDocuments.filter { it.isFavorite }
+            else -> emptyList()
+        }.filter { matchesTypeAndSearch(it.title, it.fileType) }
+
         when (sortOrder) {
-            "Name" -> list.sortedBy { it.title.lowercase() }
-            "Size" -> list.sortedByDescending { it.fileSizeBytes }
-            "Type" -> list.sortedBy { it.fileType }
-            else -> list.sortedByDescending { it.createdAt }
+            "Name" -> base.sortedBy { it.title.lowercase(Locale.US) }
+            "Size" -> base.sortedByDescending { it.fileSizeBytes }
+            "Type" -> base.sortedBy { it.fileType }
+            else -> base.sortedByDescending { it.updatedAt }
+        }
+    }
+
+    val filteredDriveFiles = remember(
+        driveFilesState.files,
+        selectedFileTypeFilter,
+        searchQuery,
+        sortOrder
+    ) {
+        val filtered = driveFilesState.files.filter { item ->
+            val inferredType = driveMimeToLabel(item.name, item.mimeType)
+            matchesTypeAndSearch(item.name, inferredType)
+        }
+        when (sortOrder) {
+            "Name" -> filtered.sortedBy { it.name.lowercase(Locale.US) }
+            "Size" -> filtered.sortedByDescending { it.sizeBytes }
+            else -> filtered.sortedByDescending { it.modifiedTimeMs }
         }
     }
 
@@ -199,11 +507,19 @@ fun FileManagerScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        documentToRename?.let { doc ->
-                            if (renameInputText.isNotBlank()) {
-                                viewModel.renameDocument(doc, renameInputText.trim())
-                                Toast.makeText(context, "Renamed to $renameInputText", Toast.LENGTH_SHORT).show()
+                        val doc = documentToRename
+                        val newName = renameInputText.trim()
+                        if (doc != null && newName.isNotBlank()) {
+                            if (doc.id > 0L) {
+                                viewModel.renameDocument(doc, newName)
+                            } else {
+                                val oldFile = File(doc.filePath)
+                                val target = File(oldFile.parentFile, newName)
+                                if (oldFile.exists() && oldFile.renameTo(target)) {
+                                    refreshTrigger++
+                                }
                             }
+                            Toast.makeText(context, "Renamed to $newName", Toast.LENGTH_SHORT).show()
                         }
                         documentToRename = null
                     }
@@ -224,7 +540,7 @@ fun FileManagerScreen(
         AlertDialog(
             onDismissRequest = { showCreateFolderDialog = false },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Create Directory / Folder", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
+            title = { Text("Create Folder in Documents", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
                     value = folderNameInput,
@@ -243,9 +559,18 @@ fun FileManagerScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (folderNameInput.isNotBlank()) {
-                            viewModel.selectedCategory.value = folderNameInput
-                            Toast.makeText(context, "Folder created: $folderNameInput", Toast.LENGTH_SHORT).show()
+                        val clean = folderNameInput.trim()
+                        if (clean.isNotBlank()) {
+                            if (hasStoragePerm) {
+                                val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+                                val newFolder = File(docsDir, clean)
+                                if (!newFolder.exists()) newFolder.mkdirs()
+                                refreshTrigger++
+                                Toast.makeText(context, "Folder created: Documents/$clean", Toast.LENGTH_SHORT).show()
+                            } else {
+                                viewModel.selectedCategory.value = clean
+                                Toast.makeText(context, "Category selected: $clean", Toast.LENGTH_SHORT).show()
+                            }
                         }
                         showCreateFolderDialog = false
                         folderNameInput = ""
@@ -277,27 +602,34 @@ fun FileManagerScreen(
             val tabs = listOf(
                 "Internal" to Icons.Default.Storage,
                 "SD Card" to Icons.Default.SdCard,
-                "Recent" to Icons.Default.Download,
-                "Downloads" to Icons.Default.Folder,
+                "Recent" to Icons.Default.History,
+                "Downloads" to Icons.Default.Download,
                 "Favorites" to Icons.Default.Star,
-                "Cloud" to Icons.Default.Cloud
+                "Google Drive" to Icons.Default.Cloud
             )
             tabs.forEachIndexed { index, pair ->
                 Tab(
                     selected = activeStorageTab == index,
-                    onClick = { activeStorageTab = index },
+                    onClick = {
+                        activeStorageTab = index
+                        selectedForMulti = emptySet()
+                    },
                     text = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(pair.second, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(pair.first, fontSize = 13.sp, fontWeight = if (activeStorageTab == index) FontWeight.Bold else FontWeight.Normal)
+                            Text(
+                                pair.first,
+                                fontSize = 13.sp,
+                                fontWeight = if (activeStorageTab == index) FontWeight.Bold else FontWeight.Normal
+                            )
                         }
                     }
                 )
             }
         }
 
-        // Search & Filter Row
+        // Search & Filter Row (Fixed height so placeholder text is never clipped)
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -312,8 +644,21 @@ fun FileManagerScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { viewModel.searchQuery.value = it },
-                    placeholder = { Text("Search files & documents...", fontSize = 13.sp) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                    placeholder = {
+                        Text(
+                            "Search files...",
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -322,9 +667,7 @@ fun FileManagerScreen(
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
                         unfocusedBorderColor = MaterialTheme.colorScheme.outline
                     ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
+                    modifier = Modifier.weight(1f)
                 )
 
                 Spacer(modifier = Modifier.width(8.dp))
@@ -387,7 +730,6 @@ fun FileManagerScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // File Type Filter Chips
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(fileTypesList) { type ->
                     val isSelected = selectedFileTypeFilter == type
@@ -397,7 +739,7 @@ fun FileManagerScreen(
                         label = { Text(type, fontSize = 12.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = Color.White,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
                             labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -406,8 +748,8 @@ fun FileManagerScreen(
             }
         }
 
-        // Batch Action Bar if items selected
-        if (selectedForMulti.isNotEmpty()) {
+        // Batch Action Bar
+        if (selectedForMulti.isNotEmpty() && activeStorageTab != 5) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -420,9 +762,13 @@ fun FileManagerScreen(
                 Row {
                     IconButton(
                         onClick = {
-                            val selectedDocs = documents.filter { it.id in selectedForMulti }
-                            viewModel.deleteMultipleDocuments(selectedDocs)
+                            val selectedDocs = activeLocalDocs.filter { it.id in selectedForMulti }
+                            val roomDocs = selectedDocs.filter { it.id > 0L }
+                            val diskDocs = selectedDocs.filter { it.id < 0L }
+                            if (roomDocs.isNotEmpty()) viewModel.deleteMultipleDocuments(roomDocs)
+                            diskDocs.forEach { d -> runCatching { File(d.filePath).delete() } }
                             selectedForMulti = emptySet()
+                            refreshTrigger++
                             Toast.makeText(context, "Deleted selected files", Toast.LENGTH_SHORT).show()
                         }
                     ) {
@@ -431,8 +777,7 @@ fun FileManagerScreen(
 
                     IconButton(
                         onClick = {
-                            // ZIP compress selected files
-                            val selectedDocs = documents.filter { it.id in selectedForMulti }
+                            val selectedDocs = activeLocalDocs.filter { it.id in selectedForMulti }
                             if (selectedDocs.isNotEmpty()) {
                                 createZipFromDocs(context, selectedDocs, viewModel)
                                 selectedForMulti = emptySet()
@@ -449,12 +794,199 @@ fun FileManagerScreen(
             }
         }
 
-        // Document List / Grid
-        if (filteredDocs.isEmpty()) {
+        // TAB 5: GOOGLE DRIVE FILES
+        if (activeStorageTab == 5) {
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+            ) {
+                when {
+                    !isGoogleUser -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.Cloud, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(56.dp))
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    "Sign in with a Google account to view your Google Drive documents.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 14.sp
+                                )
+                            }
+                        }
+                    }
+
+                    driveFilesState.needsPermission -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(Icons.Default.Cloud, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        driveFilesState.errorMessage
+                                            ?: "Connect Google Drive to view and open your Drive documents (${currentUser?.email}).",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 13.sp
+                                    )
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    Button(onClick = { requestDriveFiles(promptIfNeeded = true) }) {
+                                        Text("Connect Google Drive", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    driveFilesState.isLoading || isOpeningDriveFile -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    if (isOpeningDriveFile) "Opening Drive document..." else "Loading Google Drive documents...",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    driveFilesState.errorMessage != null -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(driveFilesState.errorMessage!!, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Button(onClick = { requestDriveFiles(promptIfNeeded = true) }) {
+                                    Text("Retry")
+                                }
+                            }
+                        }
+                    }
+
+                    filteredDriveFiles.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.Cloud, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f), modifier = Modifier.size(56.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text("No documents found in Google Drive", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                TextButton(onClick = { requestDriveFiles(promptIfNeeded = true) }) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Refresh")
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filteredDriveFiles, key = { it.id }) { item ->
+                                DriveFileRow(
+                                    item = item,
+                                    onClick = {
+                                        val token = cachedDriveToken
+                                        if (token.isNullOrBlank()) {
+                                            requestDriveFiles(promptIfNeeded = true)
+                                        } else {
+                                            isOpeningDriveFile = true
+                                            viewModel.downloadAndOpenDriveFile(
+                                                accessToken = token,
+                                                item = item,
+                                                onOpened = { openedDoc ->
+                                                    isOpeningDriveFile = false
+                                                    onOpenDocument(attachReadableTextIfNeeded(openedDoc))
+                                                },
+                                                onError = { err ->
+                                                    isOpeningDriveFile = false
+                                                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                                }
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        // DEVICE STORAGE PERMISSION PROMPT FOR INTERNAL / SD CARD / DOWNLOADS
+        val needsDeviceStorageBanner = (activeStorageTab == 0 || activeStorageTab == 1 || activeStorageTab == 3) && !hasStoragePerm
+        if (needsDeviceStorageBanner) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
                 contentAlignment = Alignment.Center
             ) {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.Default.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Allow file access to view PDF, Word, Excel and image documents stored in your phone's Documents, Downloads, and SD Card.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Button(onClick = { requestStoragePermission() }) {
+                            Text("Grant Files Access", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        // DEVICE / APP DOCUMENT LIST OR GRID
+        if (isScanningStorage) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+        } else if (activeStorageTab == 1 && !sdCardAvailable) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Default.SdCard,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.size(64.dp)
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("No SD card detected on this device.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                }
+            }
+        } else if (activeLocalDocs.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
                         Icons.Default.Folder,
@@ -463,7 +995,15 @@ fun FileManagerScreen(
                         modifier = Modifier.size(64.dp)
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text("No files found in this directory", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                    val emptyMsg = when (activeStorageTab) {
+                        0 -> "No documents found in Internal Documents folder"
+                        1 -> "No documents found on SD Card"
+                        2 -> "No documents created or edited in ScanPro AI yet"
+                        3 -> "No documents found in Downloads folder"
+                        4 -> "No favorite documents yet"
+                        else -> "No files found"
+                    }
+                    Text(emptyMsg, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                 }
             }
         } else if (isGridView) {
@@ -475,26 +1015,20 @@ fun FileManagerScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(filteredDocs) { doc ->
+                items(activeLocalDocs) { doc ->
                     FileManagerGridCard(
                         doc = doc,
                         isSelected = doc.id in selectedForMulti,
+                        showFavorite = doc.id > 0L,
                         onClick = {
                             if (selectedForMulti.isNotEmpty()) {
                                 selectedForMulti = if (doc.id in selectedForMulti) selectedForMulti - doc.id else selectedForMulti + doc.id
                             } else {
-                                onOpenDocument(doc)
+                                onOpenDocument(attachReadableTextIfNeeded(doc))
                             }
                         },
-                        onLongClick = {
-                            selectedForMulti = selectedForMulti + doc.id
-                        },
-                        onFavoriteClick = { viewModel.toggleFavorite(doc) },
-                        onRenameClick = {
-                            documentToRename = doc
-                            renameInputText = doc.title
-                        },
-                        onDeleteClick = { viewModel.deleteDocument(doc) }
+                        onLongClick = { selectedForMulti = selectedForMulti + doc.id },
+                        onFavoriteClick = { if (doc.id > 0L) viewModel.toggleFavorite(doc) }
                     )
                 }
             }
@@ -505,26 +1039,110 @@ fun FileManagerScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(filteredDocs) { doc ->
+                items(activeLocalDocs) { doc ->
                     FileManagerListItem(
                         doc = doc,
                         isSelected = doc.id in selectedForMulti,
+                        showFavorite = doc.id > 0L,
                         onClick = {
                             if (selectedForMulti.isNotEmpty()) {
                                 selectedForMulti = if (doc.id in selectedForMulti) selectedForMulti - doc.id else selectedForMulti + doc.id
                             } else {
-                                onOpenDocument(doc)
+                                onOpenDocument(attachReadableTextIfNeeded(doc))
                             }
                         },
-                        onLongClick = {
-                            selectedForMulti = selectedForMulti + doc.id
-                        },
-                        onFavoriteClick = { viewModel.toggleFavorite(doc) },
+                        onLongClick = { selectedForMulti = selectedForMulti + doc.id },
+                        onFavoriteClick = { if (doc.id > 0L) viewModel.toggleFavorite(doc) },
                         onRenameClick = {
                             documentToRename = doc
                             renameInputText = doc.title
                         },
-                        onDeleteClick = { viewModel.deleteDocument(doc) }
+                        onDeleteClick = {
+                            if (doc.id > 0L) {
+                                viewModel.deleteDocument(doc)
+                            } else {
+                                runCatching { File(doc.filePath).delete() }
+                                refreshTrigger++
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun driveMimeToLabel(name: String, mimeType: String): String {
+    val ext = name.substringAfterLast(".", "").uppercase(Locale.US)
+    if (ext in listOf("PDF", "DOC", "DOCX", "TXT", "XLS", "XLSX", "CSV", "PPT", "PPTX", "JPG", "JPEG", "PNG", "ZIP", "EPUB")) {
+        return ext
+    }
+    return when {
+        mimeType.contains("pdf") -> "PDF"
+        mimeType.contains("document") || mimeType.contains("word") -> "DOCX"
+        mimeType.contains("spreadsheet") || mimeType.contains("excel") -> "XLSX"
+        mimeType.contains("presentation") || mimeType.contains("powerpoint") -> "PPTX"
+        mimeType.startsWith("image/") -> "JPG"
+        else -> "PDF"
+    }
+}
+
+@Composable
+private fun DriveFileRow(
+    item: DriveFileItem,
+    onClick: () -> Unit
+) {
+    val typeLabel = driveMimeToLabel(item.name, item.mimeType)
+    val iconPair = getIconAndColorForFileType(typeLabel)
+
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconPair.second.copy(alpha = 0.15f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(iconPair.first, contentDescription = null, tint = iconPair.second, modifier = Modifier.size(24.dp))
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(typeLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = iconPair.second)
+                    if (item.sizeBytes > 0L) {
+                        Text(" • ", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(formatFileSize(item.sizeBytes), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(" • ", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).format(Date(item.modifiedTimeMs)),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -537,6 +1155,7 @@ fun FileManagerScreen(
 fun FileManagerListItem(
     doc: ScannedDocument,
     isSelected: Boolean,
+    showFavorite: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onFavoriteClick: () -> Unit,
@@ -611,12 +1230,14 @@ fun FileManagerListItem(
                 }
             }
 
-            IconButton(onClick = onFavoriteClick) {
-                Icon(
-                    imageVector = if (doc.isFavorite) Icons.Default.Star else Icons.Default.Star,
-                    contentDescription = "Favorite",
-                    tint = if (doc.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                )
+            if (showFavorite) {
+                IconButton(onClick = onFavoriteClick) {
+                    Icon(
+                        imageVector = Icons.Default.Star,
+                        contentDescription = "Favorite",
+                        tint = if (doc.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                    )
+                }
             }
 
             Box {
@@ -652,11 +1273,10 @@ fun FileManagerListItem(
 fun FileManagerGridCard(
     doc: ScannedDocument,
     isSelected: Boolean,
+    showFavorite: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onFavoriteClick: () -> Unit,
-    onRenameClick: () -> Unit,
-    onDeleteClick: () -> Unit
+    onFavoriteClick: () -> Unit
 ) {
     val iconPair = getIconAndColorForFileType(doc.fileType)
 
@@ -692,13 +1312,15 @@ fun FileManagerGridCard(
                     Icon(iconPair.first, contentDescription = null, tint = iconPair.second, modifier = Modifier.size(20.dp))
                 }
 
-                IconButton(onClick = onFavoriteClick, modifier = Modifier.size(24.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Star,
-                        contentDescription = "Favorite",
-                        tint = if (doc.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
-                        modifier = Modifier.size(18.dp)
-                    )
+                if (showFavorite) {
+                    IconButton(onClick = onFavoriteClick, modifier = Modifier.size(24.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = "Favorite",
+                            tint = if (doc.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
@@ -736,7 +1358,7 @@ fun FileManagerGridCard(
 }
 
 fun getIconAndColorForFileType(fileType: String): Pair<ImageVector, Color> {
-    val ext = fileType.uppercase()
+    val ext = fileType.uppercase(Locale.US)
     return when {
         ext.contains("PDF") -> Pair(Icons.Default.PictureAsPdf, Color(0xFFEF4444))
         ext.contains("DOC") || ext.contains("TXT") || ext.contains("RTF") -> Pair(Icons.Default.Description, Color(0xFF2563EB))
