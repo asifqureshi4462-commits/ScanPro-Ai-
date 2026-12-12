@@ -47,9 +47,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.TableChart
-import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -548,92 +546,6 @@ fun ImageToPdfToolScreen(
 }
 
 // ==========================================
-// TEXT TO PDF STUDIO SCREEN
-// ==========================================
-@Composable
-fun TextToPdfToolScreen(
-    viewModel: ScanProViewModel,
-    onBackClicked: () -> Unit,
-    onNavigateToDocPreview: (ScannedDocument) -> Unit
-) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    var docTitle by remember { mutableStateOf("My_Notes") }
-    var textContent by remember { mutableStateOf("") }
-    var isGenerating by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .navigationBarsPadding()
-    ) {
-        ToolHeader(
-            title = "Text to PDF Studio",
-            description = "Type or paste text to generate a PDF document",
-            icon = Icons.Default.TextFields,
-            iconColor = Color(0xFF8B5CF6),
-            onBackClicked = onBackClicked
-        )
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            OutlinedTextField(
-                value = docTitle,
-                onValueChange = { docTitle = it },
-                label = { Text("Document Title") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
-                value = textContent,
-                onValueChange = { textContent = it },
-                modifier = Modifier.fillMaxWidth().height(220.dp),
-                placeholder = { Text("Write or paste document body content here...") }
-            )
-
-            Button(
-                onClick = {
-                    if (textContent.isBlank()) {
-                        Toast.makeText(context, "Text content cannot be empty", Toast.LENGTH_SHORT).show()
-                        return@Button
-                    }
-                    isGenerating = true
-                    coroutineScope.launch(Dispatchers.IO) {
-                        val pdfFile = PdfEngine.createPdfFromText(context, docTitle, textContent, "${docTitle}.pdf")
-                        val doc = ScannedDocument(
-                            title = "${docTitle}.pdf",
-                            filePath = pdfFile.absolutePath,
-                            fileType = "PDF",
-                            fileSizeBytes = pdfFile.length(),
-                            pageCount = 1
-                        )
-                        viewModel.addNewDocument(doc)
-                        withContext(Dispatchers.Main) {
-                            isGenerating = false
-                            Toast.makeText(context, "Exported PDF Document!", Toast.LENGTH_SHORT).show()
-                            onNavigateToDocPreview(doc)
-                        }
-                    }
-                },
-                enabled = !isGenerating,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().height(52.dp)
-            ) {
-                if (isGenerating) CircularProgressIndicator(color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(22.dp))
-                else Text("Export & Generate PDF Document", fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-
-// ==========================================
 // OCR TEXT EXTRACTOR SCREEN
 // ==========================================
 @Composable
@@ -677,7 +589,7 @@ fun OcrTextToolScreen(
     ) {
         ToolHeader(
             title = "OCR Text Recognition",
-            description = "Extract editable text from images using Gemini AI",
+            description = "Extract editable text from images using AI",
             icon = Icons.Default.AutoAwesome,
             iconColor = Color(0xFFA855F7),
             onBackClicked = onBackClicked
@@ -1110,7 +1022,6 @@ fun SpecializedScanToolScreen(
                     isSaving = true
                     coroutineScope.launch(Dispatchers.IO) {
                         val back = backBitmap
-                        // Combine Front & Back onto a single crisp A4 sheet bitmap
                         val pageW = 1240
                         val pageH = 1754
                         val a4 = Bitmap.createBitmap(pageW, pageH, Bitmap.Config.ARGB_8888)
