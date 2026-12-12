@@ -1,11 +1,10 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import android.accounts.Account
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,19 +29,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,11 +47,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -75,13 +72,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.ScannedDocument
 import com.example.ui.ScanProViewModel
+import com.example.util.PdfEngine
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private const val HOME_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 
 @Composable
 fun HomeScreen(
@@ -96,24 +100,80 @@ fun HomeScreen(
     val context = LocalContext.current
     val searchQuery by viewModel.searchQuery.collectAsState()
     val documents by viewModel.documents.collectAsState()
-    val storageUsed by viewModel.storageUsedBytes.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
-    val isSyncing by viewModel.isSyncing.collectAsState()
-    val syncStatusMessage by viewModel.syncStatusMessage.collectAsState()
-    val isPremium = currentUser?.isPremium == true
+    val driveStorage by viewModel.driveStorageInfo.collectAsState()
 
-    LaunchedEffect(syncStatusMessage) {
-        syncStatusMessage?.let { msg ->
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-            viewModel.clearSyncStatus()
+    val isGoogleUser = currentUser?.authProvider == "google"
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val activity = context as? Activity
+        if (result.resultCode == Activity.RESULT_OK && result.data != null && activity != null) {
+            try {
+                val authResult = Identity.getAuthorizationClient(activity)
+                    .getAuthorizationResultFromIntent(result.data)
+                val token = authResult.accessToken
+                if (!token.isNullOrBlank()) {
+                    viewModel.fetchGoogleDriveStorage(token)
+                } else {
+                    viewModel.setDriveError("Google Drive permission was not granted.", needsPermission = true)
+                }
+            } catch (e: Exception) {
+                viewModel.setDriveError(e.message ?: "Google Drive authorization failed.", needsPermission = true)
+            }
+        } else {
+            viewModel.setDriveError("Google Drive permission cancelled.", needsPermission = true)
         }
     }
 
-    val totalStorage = currentUser?.storageLimitBytes ?: 5_000_000_000L
-    val usedBytes = storageUsed ?: 0L
-    val usedGb = (usedBytes.toDouble() / (1024 * 1024 * 1024))
-    val totalGb = (totalStorage.toDouble() / (1024 * 1024 * 1024)).toInt()
-    val progress = (usedBytes.toFloat() / totalStorage.toFloat()).coerceIn(0.05f, 1.0f)
+    fun requestDriveQuota(promptIfNeeded: Boolean) {
+        val activity = context as? Activity ?: return
+        val email = currentUser?.email.orEmpty()
+        val builder = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(HOME_DRIVE_SCOPE)))
+        if (email.isNotBlank() && email.contains("@")) {
+            builder.setAccount(Account(email, "com.google"))
+        }
+        val authRequest = builder.build()
+
+        viewModel.setDriveLoading(true)
+        Identity.getAuthorizationClient(activity)
+            .authorize(authRequest)
+            .addOnSuccessListener { authResult ->
+                if (authResult.hasResolution()) {
+                    if (promptIfNeeded) {
+                        val pendingIntent = authResult.pendingIntent
+                        if (pendingIntent != null) {
+                            viewModel.setDriveLoading(false)
+                            driveConsentLauncher.launch(
+                                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                            )
+                        } else {
+                            viewModel.setDriveError("Tap Connect to view Drive storage.", needsPermission = true)
+                        }
+                    } else {
+                        viewModel.setDriveError(null, needsPermission = true)
+                    }
+                } else {
+                    val token = authResult.accessToken
+                    if (!token.isNullOrBlank()) {
+                        viewModel.fetchGoogleDriveStorage(token)
+                    } else {
+                        viewModel.setDriveError("Tap Connect to view Drive storage.", needsPermission = true)
+                    }
+                }
+            }
+            .addOnFailureListener { e ->
+                viewModel.setDriveError(if (promptIfNeeded) e.message else null, needsPermission = true)
+            }
+    }
+
+    LaunchedEffect(currentUser?.uid, isGoogleUser) {
+        if (isGoogleUser && driveStorage.needsPermission && !driveStorage.isLoading) {
+            requestDriveQuota(promptIfNeeded = false)
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -124,7 +184,7 @@ fun HomeScreen(
     ) {
         item { Spacer(modifier = Modifier.height(10.dp)) }
 
-        // Header Section (ScanPro AI Logo + User Profile)
+        // Header Section (ScanPro AI Logo + Gmail Profile Photo)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -171,7 +231,7 @@ fun HomeScreen(
                             )
                         }
                         Text(
-                            text = "PREMIUM SUITE",
+                            text = "SMART DOCUMENT SUITE",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -180,83 +240,30 @@ fun HomeScreen(
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Cloud Sync Button — real Firestore sync when configured,
-                    // honest message otherwise (was previously a no-op).
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .clickable(enabled = !isSyncing) { viewModel.syncNow() }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (isSyncing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Default.Cloud,
-                                    contentDescription = "Cloud Sync",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (isSyncing) "Syncing..." else "Sync",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    // PRO Badge — reflects the REAL subscription state and
-                    // navigates to the Profile tab to manage/upgrade (was a
-                    // hardcoded label with an empty click handler before).
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isPremium) {
-                                    Brush.horizontalGradient(colors = listOf(Color(0xFFF59E0B), Color(0xFFEF4444)))
-                                } else {
-                                    Brush.horizontalGradient(colors = listOf(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surfaceVariant))
-                                }
-                            )
-                            .clickable { onNavigateToProfile() }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = if (isPremium) "👑 PRO" else "Upgrade",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (isPremium) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable { onNavigateToProfile() },
-                        contentAlignment = Alignment.Center
-                    ) {
+                // Gmail Profile Photo / Initials Avatar
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { onNavigateToProfile() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    val photoUrl = currentUser?.photoUrl
+                    if (!photoUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = photoUrl,
+                            contentDescription = "Profile Photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                        )
+                    } else {
                         Text(
                             text = currentUser?.displayName?.take(2)?.uppercase() ?: "?",
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -265,7 +272,7 @@ fun HomeScreen(
             }
         }
 
-        // Search & Cloud Storage Summary Card
+        // Search & Real Google Drive Storage Card
         item {
             Card(
                 shape = RoundedCornerShape(24.dp),
@@ -278,7 +285,6 @@ fun HomeScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Search Bar
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { viewModel.searchQuery.value = it },
@@ -297,47 +303,102 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Cloud Storage Indicator
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Cloud Storage",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = String.format(Locale.US, "%.1f GB / %d GB", usedGb, totalGb),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(progress)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            colors = listOf(
-                                                MaterialTheme.colorScheme.primary,
-                                                MaterialTheme.colorScheme.secondary
-                                            )
+                    // Real Google Drive Storage (ONLY shown when logged in with Google/Gmail)
+                    if (isGoogleUser) {
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Google Drive Storage",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                when {
+                                    driveStorage.isLoading -> {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary
                                         )
+                                    }
+                                    driveStorage.needsPermission -> {
+                                        TextButton(
+                                            onClick = { requestDriveQuota(promptIfNeeded = true) },
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text(
+                                                "Connect Drive",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                    driveStorage.errorMessage != null -> {
+                                        TextButton(
+                                            onClick = { requestDriveQuota(promptIfNeeded = true) },
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text(
+                                                "Retry",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        val usedText = formatHomeStorageBytes(driveStorage.usedBytes)
+                                        val limit = driveStorage.limitBytes
+                                        val label = if (limit != null && limit > 0L) {
+                                            "$usedText / ${formatHomeStorageBytes(limit)}"
+                                        } else {
+                                            "$usedText used"
+                                        }
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!driveStorage.needsPermission && driveStorage.errorMessage == null &&
+                                driveStorage.limitBytes != null && driveStorage.limitBytes!! > 0L
+                            ) {
+                                val progress = (driveStorage.usedBytes.toFloat() / driveStorage.limitBytes!!.toFloat())
+                                    .coerceIn(0.03f, 1.0f)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth(progress)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    colors = listOf(
+                                                        MaterialTheme.colorScheme.primary,
+                                                        MaterialTheme.colorScheme.secondary
+                                                    )
+                                                )
+                                            )
                                     )
-                            )
+                                }
+                            }
                         }
                     }
                 }
@@ -356,7 +417,6 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // Row 1
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -391,7 +451,6 @@ fun HomeScreen(
                     )
                 }
 
-                // Row 2
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -482,11 +541,11 @@ fun HomeScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text("No documents scanned yet", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                             Spacer(modifier = Modifier.height(14.dp))
-                            androidx.compose.material3.Button(
-                                onClick = { viewModel.trySampleDocument() },
+                            Button(
+                                onClick = onNavigateToScan,
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Text("Try a sample document")
+                                Text("Scan Now")
                             }
                         }
                     }
@@ -505,11 +564,7 @@ fun HomeScreen(
                     onShare = {
                         val file = File(doc.filePath)
                         if (file.exists()) {
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/pdf"
-                                putExtra(Intent.EXTRA_STREAM, Uri.fromFile(file))
-                            }
-                            context.startActivity(Intent.createChooser(intent, "Share PDF"))
+                            PdfEngine.sharePdf(context, file, doc.title)
                         }
                     }
                 )
@@ -517,6 +572,18 @@ fun HomeScreen(
         }
 
         item { Spacer(modifier = Modifier.height(70.dp)) }
+    }
+}
+
+private fun formatHomeStorageBytes(bytes: Long): String {
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
+        bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+        bytes >= kb -> String.format(Locale.US, "%.0f KB", bytes / kb)
+        else -> "$bytes B"
     }
 }
 
@@ -719,4 +786,3 @@ fun CompactQuickActionItem(
         }
     }
 }
-
