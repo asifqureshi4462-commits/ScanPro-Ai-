@@ -31,6 +31,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 data class ChatMessage(
     val id: String = java.util.UUID.randomUUID().toString(),
@@ -55,13 +59,28 @@ data class DriveStorageInfo(
     val errorMessage: String? = null
 )
 
+data class DriveFileItem(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val modifiedTimeMs: Long
+)
+
+data class DriveFilesState(
+    val isLoading: Boolean = false,
+    val needsPermission: Boolean = true,
+    val files: List<DriveFileItem> = emptyList(),
+    val errorMessage: String? = null
+)
+
 class ScanProViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = ScanProDatabase.getDatabase(application)
     private val dao = db.documentDao()
     val documentRepository = DocumentRepository(dao)
     private val chatDao = db.chatDao()
-    val geminiService = GeminiService()
+    val geminiService = GeminiService().apply { init(application) }
     val authRepository = AuthRepository()
 
     private val httpClient = OkHttpClient()
@@ -69,6 +88,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     val currentUser: StateFlow<UserProfile?> = authRepository.currentUser
 
     val driveStorageInfo = MutableStateFlow(DriveStorageInfo())
+    val driveFilesState = MutableStateFlow(DriveFilesState())
 
     // Passes a freshly captured camera bitmap directly into specialized tools
     val pendingToolBitmap = MutableStateFlow<Bitmap?>(null)
@@ -88,8 +108,24 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    fun setDriveFilesLoading(loading: Boolean) {
+        driveFilesState.value = driveFilesState.value.copy(
+            isLoading = loading,
+            errorMessage = if (loading) null else driveFilesState.value.errorMessage
+        )
+    }
+
+    fun setDriveFilesError(error: String?, needsPermission: Boolean = false) {
+        driveFilesState.value = driveFilesState.value.copy(
+            isLoading = false,
+            needsPermission = needsPermission,
+            errorMessage = error
+        )
+    }
+
     fun clearDriveStorage() {
         driveStorageInfo.value = DriveStorageInfo()
+        driveFilesState.value = DriveFilesState()
     }
 
     fun fetchGoogleDriveStorage(accessToken: String) {
@@ -136,6 +172,144 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                     needsPermission = false,
                     errorMessage = e.message ?: "Could not load Google Drive storage."
                 )
+            }
+        }
+    }
+
+    fun fetchGoogleDriveFiles(accessToken: String) {
+        viewModelScope.launch {
+            driveFilesState.value = driveFilesState.value.copy(
+                isLoading = true,
+                needsPermission = false,
+                errorMessage = null
+            )
+            try {
+                val items = withContext(Dispatchers.IO) {
+                    val url = "https://www.googleapis.com/drive/v3/files" +
+                        "?q=trashed%3Dfalse%20and%20mimeType!%3D'application/vnd.google-apps.folder'" +
+                        "&fields=files(id,name,mimeType,size,modifiedTime)" +
+                        "&orderBy=modifiedTime%20desc&pageSize=60"
+
+                    val request = Request.Builder()
+                        .url(url)
+                        .addHeader("Authorization", "Bearer $accessToken")
+                        .get()
+                        .build()
+
+                    httpClient.newCall(request).execute().use { response ->
+                        val body = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            val apiError = runCatching {
+                                JSONObject(body).optJSONObject("error")?.optString("message")
+                            }.getOrNull()
+                            throw IllegalStateException(
+                                apiError ?: "Failed to load Google Drive files (${response.code})"
+                            )
+                        }
+                        val arr = JSONObject(body).optJSONArray("files")
+                        val list = mutableListOf<DriveFileItem>()
+                        val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+                            timeZone = TimeZone.getTimeZone("UTC")
+                        }
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                val id = obj.optString("id")
+                                val name = obj.optString("name", "Drive_File")
+                                val mime = obj.optString("mimeType", "")
+                                val size = obj.optString("size", "0").toLongOrNull() ?: 0L
+                                val modStr = obj.optString("modifiedTime", "").take(19)
+                                val modMs = runCatching {
+                                    if (modStr.isNotBlank()) parser.parse(modStr)?.time else null
+                                }.getOrNull() ?: System.currentTimeMillis()
+                                list.add(
+                                    DriveFileItem(
+                                        id = id,
+                                        name = name,
+                                        mimeType = mime,
+                                        sizeBytes = size,
+                                        modifiedTimeMs = modMs
+                                    )
+                                )
+                            }
+                        }
+                        list
+                    }
+                }
+                driveFilesState.value = DriveFilesState(
+                    isLoading = false,
+                    needsPermission = false,
+                    files = items,
+                    errorMessage = null
+                )
+            } catch (e: Exception) {
+                driveFilesState.value = DriveFilesState(
+                    isLoading = false,
+                    needsPermission = false,
+                    errorMessage = e.message ?: "Could not load Google Drive documents."
+                )
+            }
+        }
+    }
+
+    fun downloadAndOpenDriveFile(
+        accessToken: String,
+        item: DriveFileItem,
+        onOpened: (ScannedDocument) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val doc = withContext(Dispatchers.IO) {
+                    val isGoogleWorkspaceDoc = item.mimeType.startsWith("application/vnd.google-apps.")
+                    val downloadUrl = if (isGoogleWorkspaceDoc) {
+                        "https://www.googleapis.com/drive/v3/files/${item.id}/export?mimeType=application/pdf"
+                    } else {
+                        "https://www.googleapis.com/drive/v3/files/${item.id}?alt=media"
+                    }
+
+                    val cacheDir = File(getApplication<Application>().cacheDir, "drive_files").apply {
+                        if (!exists()) mkdirs()
+                    }
+                    val safeName = if (isGoogleWorkspaceDoc && !item.name.endsWith(".pdf", ignoreCase = true)) {
+                        "${item.name}.pdf"
+                    } else {
+                        item.name
+                    }
+                    val outFile = File(cacheDir, "${item.id}_$safeName")
+
+                    val request = Request.Builder()
+                        .url(downloadUrl)
+                        .addHeader("Authorization", "Bearer $accessToken")
+                        .get()
+                        .build()
+
+                    httpClient.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("Download failed (${response.code})")
+                        }
+                        val stream = response.body?.byteStream()
+                            ?: throw IllegalStateException("Empty file stream")
+                        FileOutputStream(outFile).use { out ->
+                            stream.copyTo(out)
+                        }
+                    }
+
+                    val ext = safeName.substringAfterLast(".", "PDF").uppercase()
+                    ScannedDocument(
+                        title = safeName,
+                        filePath = outFile.absolutePath,
+                        fileType = ext,
+                        fileSizeBytes = outFile.length(),
+                        pageCount = 1,
+                        category = "Google Drive",
+                        createdAt = item.modifiedTimeMs,
+                        updatedAt = item.modifiedTimeMs
+                    )
+                }
+                onOpened(doc)
+            } catch (e: Exception) {
+                onError(e.message ?: "Failed to open Google Drive file.")
             }
         }
     }
@@ -362,7 +536,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                     ChatMessageEntity(
                         id = "msg_1",
                         sender = "ai",
-                        message = "👋 Hello! I'm ScanPro AI. You can ask me to summarize PDFs, translate text, or extract real table data into spreadsheets!",
+                        message = "👋 Hello! I'm ScanPro AI. Tap ⚙️ above to set your OpenRouter, Gemini, ChatGPT, or Claude API key and start chatting!",
                         timestamp = System.currentTimeMillis() - 600000
                     )
                 )
@@ -382,12 +556,12 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
             chatDao.insertChatMessage(userMsg)
 
             isAiThinking.value = true
-            val contextText = activeDocument.value?.extractedText ?: "General Document Assistant"
-            val response = if (isOfflineMode.value) {
-                "Offline AI Response for: $text"
-            } else {
-                geminiService.askDocumentQuestion(contextText, text)
-            }
+            val contextText = activeDocument.value?.let { doc ->
+                val body = doc.extractedText?.takeIf { it.isNotBlank() } ?: doc.summary.orEmpty()
+                if (body.isNotBlank()) "Document Title: ${doc.title}\n$body" else "Document Title: ${doc.title}"
+            } ?: "General Document Assistant"
+
+            val response = geminiService.askDocumentQuestion(contextText, text)
             val aiMsg = ChatMessageEntity(
                 sender = "ai",
                 message = response,
@@ -459,22 +633,14 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     fun summarizeDocument(doc: ScannedDocument, onResult: (String) -> Unit) {
         viewModelScope.launch {
             val text = doc.extractedText ?: doc.title
-            val summary = if (isOfflineMode.value) {
-                "Offline Summary: ${doc.title}"
-            } else {
-                geminiService.summarizeDocument(text)
-            }
+            val summary = geminiService.summarizeDocument(text)
             onResult(summary)
         }
     }
 
     fun askAiQuestion(prompt: String, onResult: (String) -> Unit) {
         viewModelScope.launch {
-            val answer = if (isOfflineMode.value) {
-                "Offline AI Response for: $prompt"
-            } else {
-                geminiService.askDocumentQuestion("Context", prompt)
-            }
+            val answer = geminiService.askDocumentQuestion("General Document Assistant", prompt)
             onResult(answer)
         }
     }
@@ -500,7 +666,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
 
     fun runAiOcrOnDocument(doc: ScannedDocument) {
         viewModelScope.launch {
-            processingState.value = ProcessingState(isProcessing = true, statusText = "Extracting OCR text with Gemini AI...")
+            processingState.value = ProcessingState(isProcessing = true, statusText = "Extracting OCR text...")
             val file = File(doc.filePath)
             val bmp = PdfEngine.renderPdfPageToBitmap(getApplication(), file, 0)
             val text = if (bmp != null) {
@@ -687,7 +853,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                 for (pageIdx in 0 until totalPages) {
                     onProgress(
                         0.2f + (0.6f * (pageIdx.toFloat() / totalPages.toFloat())),
-                        "Analyzing Page ${pageIdx + 1} table structures with Gemini AI..."
+                        "Analyzing Page ${pageIdx + 1} table structures..."
                     )
                     val bitmap = PdfEngine.renderPdfPageToBitmap(context, inputFile, pageIdx)
                     if (bitmap != null) {
@@ -756,7 +922,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                 for (pageIdx in 0 until totalPages) {
                     onProgress(
                         0.2f + (0.6f * (pageIdx.toFloat() / totalPages.toFloat())),
-                        "Transcribing Page ${pageIdx + 1} with Gemini AI..."
+                        "Transcribing Page ${pageIdx + 1}..."
                     )
                     val bitmap = PdfEngine.renderPdfPageToBitmap(context, inputFile, pageIdx)
                     if (bitmap != null) {
