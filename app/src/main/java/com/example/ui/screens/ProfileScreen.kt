@@ -88,7 +88,7 @@ import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import java.util.Locale
 
-private const val DRIVE_METADATA_SCOPE = "https://www.googleapis.com/auth/drive.metadata.readonly"
+private const val DRIVE_METADATA_SCOPE = "https://www.googleapis.com/auth/drive.file"
 
 @Composable
 fun ProfileScreen(
@@ -106,7 +106,6 @@ fun ProfileScreen(
     val syncStatusMessage by viewModel.syncStatusMessage.collectAsState()
     val context = LocalContext.current
 
-    var showPremiumModal by remember { mutableStateOf(false) }
     var showSecurityModal by remember { mutableStateOf(false) }
     var showCloudModal by remember { mutableStateOf(false) }
     var showLanguageModal by remember { mutableStateOf(false) }
@@ -183,7 +182,6 @@ fun ProfileScreen(
             }
     }
 
-    // Automatically check Google Drive storage silently when signed in with Google.
     LaunchedEffect(user?.uid, isGoogleUser) {
         if (isGoogleUser) {
             requestDriveStorage(promptIfNeeded = false)
@@ -208,61 +206,6 @@ fun ProfileScreen(
     }
 
     val primaryCyan = MaterialTheme.colorScheme.primary
-
-    // Premium Subscription Modal
-    if (showPremiumModal) {
-        AlertDialog(
-            onDismissRequest = { showPremiumModal = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFF59E0B))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("ScanPro AI PRO", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
-                }
-            },
-            text = {
-                Column {
-                    Text("Unlock Unlimited Scans, 100 GB Cloud Vault & Full Gemini AI Document Assistant.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        "⚠️ Demo mode: no payment is actually processed. This app isn't connected to Google Play Billing yet, so tapping Upgrade just unlocks the premium UI locally for testing.",
-                        fontSize = 11.sp,
-                        color = Color(0xFFF59E0B)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().border(1.dp, primaryCyan, RoundedCornerShape(12.dp))
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text("Pro Yearly Plan", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                            Text("$29.99 / year (Save 50%)", fontSize = 13.sp, color = primaryCyan, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.upgradeToPremiumDemo()
-                        showPremiumModal = false
-                        Toast.makeText(context, "Demo premium unlocked (no real payment was made)", Toast.LENGTH_LONG).show()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = primaryCyan, contentColor = MaterialTheme.colorScheme.onPrimary)
-                ) {
-                    Text("Upgrade Now (Demo)", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPremiumModal = false }) {
-                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        )
-    }
 
     // App Lock & Security Modal
     if (showSecurityModal) {
@@ -644,24 +587,6 @@ fun ProfileScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .border(1.dp, primaryCyan, RoundedCornerShape(20.dp))
-                            .clickable { if (user?.isPremium != true) showPremiumModal = true }
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            if (user?.isPremium == true) "PRO MEMBER • UNLIMITED VAULT" else "FREE PLAN • TAP TO UPGRADE",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryCyan
-                        )
-                    }
                 }
             }
         }
@@ -881,14 +806,6 @@ fun ProfileScreen(
         // Settings Menu List
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ProfileOptionRow(
-                    icon = Icons.Default.Star,
-                    title = "ScanPro AI PRO Subscription",
-                    subtitle = "Manage plan, billing & limits",
-                    color = Color(0xFFF59E0B),
-                    onClick = { showPremiumModal = true }
-                )
-
                 ProfileOptionRow(
                     icon = Icons.Default.Security,
                     title = "App Lock & Security Settings",
