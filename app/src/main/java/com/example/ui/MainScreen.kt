@@ -151,7 +151,16 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
 
     val openDocumentDedicated: (ScannedDocument) -> Unit = { doc ->
         viewModel.setActiveDocument(doc)
-        currentDestination = AppDestination.DOC_PREVIEW
+        val ext = doc.fileType.uppercase()
+        currentDestination = when {
+            ext.contains("XLS") || ext.contains("CSV") -> AppDestination.EXCEL_EDITOR
+            ext.contains("DOC") || ext.contains("TXT") || ext.contains("RTF") -> AppDestination.WORD_EDITOR
+            ext.contains("PPT") -> AppDestination.PRESENTATION_VIEWER
+            ext.contains("JSON") || ext.contains("HTML") || ext.contains("XML") -> AppDestination.TEXT_CODE_EDITOR
+            ext.contains("EPUB") -> AppDestination.EPUB_READER
+            ext.contains("ZIP") -> AppDestination.ZIP_MANAGER
+            else -> AppDestination.DOC_PREVIEW
+        }
     }
 
     when (currentDestination) {
