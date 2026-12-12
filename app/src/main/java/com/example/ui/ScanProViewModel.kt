@@ -27,8 +27,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -90,7 +94,6 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     val driveStorageInfo = MutableStateFlow(DriveStorageInfo())
     val driveFilesState = MutableStateFlow(DriveFilesState())
 
-    // Passes a freshly captured camera bitmap directly into specialized tools
     val pendingToolBitmap = MutableStateFlow<Bitmap?>(null)
 
     fun setDriveLoading(loading: Boolean) {
@@ -248,6 +251,48 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                     needsPermission = false,
                     errorMessage = e.message ?: "Could not load Google Drive documents."
                 )
+            }
+        }
+    }
+
+    fun uploadFileToGoogleDrive(
+        accessToken: String,
+        file: File,
+        mimeType: String,
+        onSuccess: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val uploadedName = withContext(Dispatchers.IO) {
+                    if (!file.exists()) throw IllegalStateException("File not found on device.")
+                    val metadataJson = JSONObject().put("name", file.name).toString()
+                    val body = MultipartBody.Builder()
+                        .setType("multipart/related".toMediaType())
+                        .addPart(metadataJson.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                        .addPart(file.asRequestBody(mimeType.toMediaType()))
+                        .build()
+
+                    val request = Request.Builder()
+                        .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name")
+                        .addHeader("Authorization", "Bearer $accessToken")
+                        .post(body)
+                        .build()
+
+                    httpClient.newCall(request).execute().use { response ->
+                        val raw = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            val apiErr = runCatching {
+                                JSONObject(raw).optJSONObject("error")?.optString("message")
+                            }.getOrNull()
+                            throw IllegalStateException(apiErr ?: "Upload failed (${response.code})")
+                        }
+                        JSONObject(raw).optString("name", file.name)
+                    }
+                }
+                onSuccess(uploadedName)
+            } catch (e: Exception) {
+                onError(e.message ?: "Could not upload to Google Drive.")
             }
         }
     }
