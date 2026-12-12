@@ -47,6 +47,20 @@ enum class OcrPdfMode(val label: String, val description: String) {
 
 object PdfEngine {
 
+    fun formatScanProFileName(ext: String, dir: File? = null): String {
+        val stamp = SimpleDateFormat("dd-MM-yyyy_HH:mm", Locale.getDefault()).format(Date())
+        val cleanExt = ext.trimStart('.').lowercase(Locale.US).ifBlank { "pdf" }
+        val base = "ScanPro_Ai_$stamp"
+        if (dir == null) return "$base.$cleanExt"
+        var candidate = File(dir, "$base.$cleanExt")
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "${base}_$counter.$cleanExt")
+            counter++
+        }
+        return candidate.name
+    }
+
     fun getPdfUri(context: Context, file: File): Uri {
         return FileProvider.getUriForFile(
             context,
@@ -76,20 +90,21 @@ object PdfEngine {
         previewBitmap: Bitmap? = null
     ): File = withContext(Dispatchers.IO) {
         if (previewBitmap != null) {
-            createPdfFromBitmaps(context, listOf(previewBitmap), "${title.replace(" ", "_")}.pdf")
+            createPdfFromBitmaps(context, listOf(previewBitmap), formatScanProFileName("pdf"))
         } else {
-            createPdfFromText(context, title, ocrText)
+            createPdfFromText(context, title, ocrText, formatScanProFileName("pdf"))
         }
     }
 
     suspend fun createPdfFromBitmaps(
         context: Context,
         bitmaps: List<Bitmap>,
-        outputFileName: String = "Scan_${System.currentTimeMillis()}.pdf"
+        outputFileName: String = formatScanProFileName("pdf")
     ): File = withContext(Dispatchers.IO) {
         val pdfDocument = PdfDocument()
         val docsDir = File(context.filesDir, "scans").apply { if (!exists()) mkdirs() }
-        val outputFile = File(docsDir, outputFileName)
+        val safeName = if (outputFileName.endsWith(".pdf", ignoreCase = true)) outputFileName else "$outputFileName.pdf"
+        val outputFile = File(docsDir, safeName)
 
         bitmaps.forEachIndexed { index, bitmap ->
             val pageInfo = PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, index + 1).create()
@@ -111,7 +126,7 @@ object PdfEngine {
         pages: List<ScannedPageData>,
         title: String,
         ocrMode: OcrPdfMode = OcrPdfMode.HYBRID,
-        outputFileName: String = "${title.replace(" ", "_")}.pdf"
+        outputFileName: String = formatScanProFileName("pdf")
     ): File = withContext(Dispatchers.IO) {
         val docsDir = File(context.filesDir, "scans").apply { if (!exists()) mkdirs() }
         val safeName = if (outputFileName.endsWith(".pdf", ignoreCase = true)) outputFileName else "$outputFileName.pdf"
@@ -172,11 +187,12 @@ object PdfEngine {
         context: Context,
         title: String,
         content: String,
-        outputFileName: String = "${title.replace(" ", "_")}.pdf"
+        outputFileName: String = formatScanProFileName("pdf")
     ): File = withContext(Dispatchers.IO) {
         val pdfDocument = PdfDocument()
         val docsDir = File(context.filesDir, "documents").apply { if (!exists()) mkdirs() }
-        val outputFile = File(docsDir, outputFileName)
+        val safeName = if (outputFileName.endsWith(".pdf", ignoreCase = true)) outputFileName else "$outputFileName.pdf"
+        val outputFile = File(docsDir, safeName)
         val pageWidth = 595
         val pageHeight = 842
 
@@ -290,7 +306,7 @@ object PdfEngine {
         context: Context,
         title: String,
         bodyText: String,
-        outputFileName: String = "${title.replace(" ", "_")}.docx"
+        outputFileName: String = formatScanProFileName("docx")
     ): File = withContext(Dispatchers.IO) {
         val docsDir = File(context.filesDir, "word_documents").apply { if (!exists()) mkdirs() }
         val safeName = if (outputFileName.endsWith(".docx", ignoreCase = true)) outputFileName else "$outputFileName.docx"
@@ -403,7 +419,7 @@ object PdfEngine {
         context: Context,
         inputPdf: File,
         filterName: String,
-        outputFileName: String = "Filtered_${inputPdf.name}"
+        outputFileName: String = formatScanProFileName("pdf")
     ): File = withContext(Dispatchers.IO) {
         val pageCount = getPdfPageCount(context, inputPdf)
         val filteredBitmaps = mutableListOf<Bitmap>()
