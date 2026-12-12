@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Card
@@ -283,6 +284,7 @@ fun ToolsScreen(
     }
 
     val allTools = listOf(
+        DedicatedToolItem("text2pdf", "Text → PDF / Word", "MS Word-style rich editor & PDF/DOCX export", "UTILITIES", Icons.Default.TextFields, Color(0xFF7C3AED)),
         DedicatedToolItem("scan_code", "Scan Code", "Real QR & Barcode ML Kit scanner", "UTILITIES", Icons.Default.QrCodeScanner, Color(0xFF0D9488)),
         DedicatedToolItem("pdf_to_excel", "PDF → Excel", "Real AI Table & Column Extraction", "CONVERT", Icons.Default.TableChart, Color(0xFF10B981)),
         DedicatedToolItem("pdf_to_word", "PDF → Word", "Real DOCX OpenXML Document Engine", "CONVERT", Icons.Default.Description, Color(0xFF2563EB)),
@@ -297,7 +299,7 @@ fun ToolsScreen(
         DedicatedToolItem("scan_doc", "Document Scan", "Live edge detection camera scanner", "SCAN", Icons.Default.DocumentScanner, Color(0xFF06B6D4)),
         DedicatedToolItem("slides", "Slides", "Presentation slide sequence scan", "SCAN", Icons.Default.Slideshow, Color(0xFF2563EB)),
 
-        DedicatedToolItem("extract_text", "Extract Text", "Extract editable text with Gemini", "OCR", Icons.Default.AutoAwesome, Color(0xFFA855F7)),
+        DedicatedToolItem("extract_text", "Extract Text", "Extract editable text with AI", "OCR", Icons.Default.AutoAwesome, Color(0xFFA855F7)),
         DedicatedToolItem("ocr_pdf", "OCR PDF", "Make scanned PDF searchable", "OCR", Icons.Default.PictureAsPdf, Color(0xFFEF4444)),
         DedicatedToolItem("translate_text", "Translate Text", "Multi-language document translation", "OCR", Icons.Default.Translate, Color(0xFF3B82F6)),
 
@@ -352,7 +354,7 @@ fun ToolsScreen(
             onValueChange = { query = it },
             placeholder = {
                 Text(
-                    "Search tools (word, excel, sign, stamp, qr...)",
+                    "Search tools (text, word, excel, sign, qr...)",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp
                 )
