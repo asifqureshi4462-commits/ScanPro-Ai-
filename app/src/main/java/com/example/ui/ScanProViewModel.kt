@@ -70,6 +70,9 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
 
     val driveStorageInfo = MutableStateFlow(DriveStorageInfo())
 
+    // Passes a freshly captured camera bitmap directly into specialized tools
+    val pendingToolBitmap = MutableStateFlow<Bitmap?>(null)
+
     fun setDriveLoading(loading: Boolean) {
         driveStorageInfo.value = driveStorageInfo.value.copy(
             isLoading = loading,
@@ -138,6 +141,16 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private val prefs = application.getSharedPreferences("scanpro_prefs", Context.MODE_PRIVATE)
+
+    val customTimestampLabel = MutableStateFlow(
+        prefs.getString("timestamp_label", "VERIFIED DOCUMENT SCAN") ?: "VERIFIED DOCUMENT SCAN"
+    )
+
+    fun setCustomTimestampLabel(label: String) {
+        val clean = label.ifBlank { "VERIFIED DOCUMENT SCAN" }
+        prefs.edit().putString("timestamp_label", clean).apply()
+        customTimestampLabel.value = clean
+    }
 
     val isSetupWizardCompleted = MutableStateFlow(
         prefs.getBoolean("setup_wizard_completed", false)
@@ -258,18 +271,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun upgradeToPremiumDemo() {
-        authRepository.upgradeToPremium()
-        prefs.edit().putBoolean("is_premium_demo", true).apply()
-    }
-
-    init {
-        viewModelScope.launch {
-            currentUser.collect { user ->
-                if (user != null && !user.isPremium && prefs.getBoolean("is_premium_demo", false)) {
-                    authRepository.upgradeToPremium()
-                }
-            }
-        }
+        // Subscription removed
     }
 
     val isOfflineMode = MutableStateFlow(false)
@@ -354,13 +356,6 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            dao.getDocumentCount().collect { count ->
-                if (count == 0) {
-                    seedInitialDocuments()
-                }
-            }
-        }
-        viewModelScope.launch {
             val existingMsgs = chatDao.getAllChatMessages().first()
             if (existingMsgs.isEmpty()) {
                 val initialList = listOf(
@@ -407,36 +402,6 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             chatDao.clearAllMessages()
         }
-    }
-
-    fun trySampleDocument() {
-        viewModelScope.launch {
-            seedInitialDocuments()
-        }
-    }
-
-    private suspend fun seedInitialDocuments() {
-        val app = getApplication<Application>()
-        val sample1File = PdfEngine.createPdfFromText(
-            app,
-            "Service_Contract_2026",
-            "SCANPRO AI MASTER SERVICE AGREEMENT\n1. Purpose: AI Document Processing & Cloud Vault."
-        )
-
-        dao.insertDocument(
-            ScannedDocument(
-                title = "Service_Contract_2026.pdf",
-                filePath = sample1File.absolutePath,
-                fileType = "PDF",
-                fileSizeBytes = sample1File.length(),
-                pageCount = 1,
-                category = "Documents",
-                extractedText = "SCANPRO AI MASTER SERVICE AGREEMENT",
-                summary = "Master Service Agreement sample.",
-                isFavorite = true,
-                createdAt = System.currentTimeMillis()
-            )
-        )
     }
 
     fun toggleFavorite(doc: ScannedDocument) {
