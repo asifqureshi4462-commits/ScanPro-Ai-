@@ -121,7 +121,6 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
     var activeToolFromScanner by remember { mutableStateOf<String?>(null) }
     var isOnboardingGoogleLoading by remember { mutableStateOf(false) }
 
-    // State passed between Editor and Export Screen
     var exportPagesList by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var exportDocTitle by remember { mutableStateOf("ScanPro_Document") }
 
@@ -302,7 +301,13 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
                 },
                 onNavigateToAiChat = {
                     currentDestination = AppDestination.AI_CHAT
-                }
+                },
+                onNavigateToTool = { toolId ->
+                    activeToolFromScanner = toolId
+                    selectedTab = 3
+                    currentDestination = AppDestination.MAIN_TABS
+                },
+                onOpenConvertedDoc = openDocumentDedicated
             )
         }
 
