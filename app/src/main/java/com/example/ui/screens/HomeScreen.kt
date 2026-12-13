@@ -95,7 +95,9 @@ fun HomeScreen(
     onNavigateToDocPreview: (ScannedDocument) -> Unit,
     onNavigateToTools: () -> Unit,
     onImportFileClicked: () -> Unit,
-    onNavigateToProfile: () -> Unit = {}
+    onNavigateToProfile: () -> Unit = {},
+    onNavigateToFiles: () -> Unit = onNavigateToTools,
+    onOpenToolDirect: (String) -> Unit = { onNavigateToTools() }
 ) {
     val context = LocalContext.current
     val searchQuery by viewModel.searchQuery.collectAsState()
@@ -184,7 +186,7 @@ fun HomeScreen(
     ) {
         item { Spacer(modifier = Modifier.height(10.dp)) }
 
-        // Header Section (ScanPro AI Logo + Gmail Profile Photo)
+        // Header Section
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -240,7 +242,6 @@ fun HomeScreen(
                     }
                 }
 
-                // Gmail Profile Photo / Initials Avatar
                 Box(
                     modifier = Modifier
                         .size(40.dp)
@@ -272,7 +273,7 @@ fun HomeScreen(
             }
         }
 
-        // Search & Real Google Drive Storage Card
+        // Search & Google Drive Storage Card
         item {
             Card(
                 shape = RoundedCornerShape(24.dp),
@@ -303,7 +304,6 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Real Google Drive Storage (ONLY shown when logged in with Google/Gmail)
                     if (isGoogleUser) {
                         Column {
                             Row(
@@ -440,7 +440,7 @@ fun HomeScreen(
                         icon = Icons.Default.Image,
                         color = Color(0xFF3B82F6),
                         modifier = Modifier.weight(1f),
-                        onClick = onImportFileClicked
+                        onClick = { onOpenToolDirect("img2pdf") }
                     )
                     CompactQuickActionItem(
                         title = "Import Files",
@@ -460,7 +460,7 @@ fun HomeScreen(
                         icon = Icons.Default.Badge,
                         color = Color(0xFFEC4899),
                         modifier = Modifier.weight(1f),
-                        onClick = onNavigateToTools
+                        onClick = { onOpenToolDirect("id_cards") }
                     )
                     CompactQuickActionItem(
                         title = "OCR Text",
@@ -468,17 +468,17 @@ fun HomeScreen(
                         color = Color(0xFFA855F7),
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            val firstDoc = documents.firstOrNull()
-                            if (firstDoc != null) {
-                                viewModel.runAiOcrOnDocument(firstDoc)
-                                onNavigateToDocPreview(firstDoc)
+                            val firstPdf = documents.firstOrNull { it.fileType.equals("PDF", ignoreCase = true) }
+                            if (firstPdf != null) {
+                                viewModel.runAiOcrOnDocument(firstPdf)
+                                onNavigateToDocPreview(firstPdf)
                             } else {
-                                onNavigateToScan()
+                                onOpenToolDirect("extract_text")
                             }
                         }
                     )
                     CompactQuickActionItem(
-                        title = "AI Assistant",
+                        title = "AI Chat",
                         icon = Icons.Default.AutoAwesome,
                         color = Color(0xFFF59E0B),
                         modifier = Modifier.weight(1f),
@@ -515,7 +515,7 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.primary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable { onNavigateToTools() }
+                    modifier = Modifier.clickable { onNavigateToFiles() }
                 )
             }
         }
@@ -652,6 +652,16 @@ fun DocumentListItem(
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
+    val ext = document.fileType.uppercase(Locale.US)
+    val badgeColor = when {
+        ext.contains("PDF") -> Color(0xFFEF4444)
+        ext.contains("DOC") || ext == "TXT" -> Color(0xFF2563EB)
+        ext.contains("XLS") || ext == "CSV" -> Color(0xFF16A34A)
+        ext.contains("PPT") -> Color(0xFFEA580C)
+        else -> Color(0xFF3B82F6)
+    }
+    val badgeLabel = ext.take(4).ifBlank { "FILE" }
+
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -664,19 +674,18 @@ fun DocumentListItem(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val isPdf = document.fileType.equals("PDF", ignoreCase = true)
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (isPdf) Color(0x33EF4444) else Color(0x333B82F6)),
+                    .background(badgeColor.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (isPdf) "PDF" else "IMG",
-                    fontSize = 10.sp,
+                    text = badgeLabel,
+                    fontSize = 9.sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (isPdf) Color(0xFFEF4444) else Color(0xFF3B82F6)
+                    color = badgeColor
                 )
             }
 
@@ -692,18 +701,16 @@ fun DocumentListItem(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val formattedSize = if (document.fileSizeBytes > 1_048_576) {
-                        String.format(Locale.US, "%.1f MB", document.fileSizeBytes.toDouble() / 1048576)
-                    } else {
-                        "${(document.fileSizeBytes / 1024)} KB"
-                    }
-                    Text(
-                        text = "$formattedSize • ${SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).format(Date(document.createdAt))}",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                val formattedSize = if (document.fileSizeBytes > 1_048_576) {
+                    String.format(Locale.US, "%.1f MB", document.fileSizeBytes.toDouble() / 1048576)
+                } else {
+                    "${(document.fileSizeBytes / 1024).coerceAtLeast(1)} KB"
                 }
+                Text(
+                    text = "$formattedSize • ${SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).format(Date(document.createdAt))}",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             IconButton(onClick = onFavoriteToggle) {
@@ -761,7 +768,7 @@ fun CompactQuickActionItem(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 10.dp, horizontal = 4.dp),
+                .padding(vertical = 10.dp, horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -777,7 +784,7 @@ fun CompactQuickActionItem(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = title,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
