@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,8 +44,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -117,7 +122,7 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
     val currentUser by viewModel.currentUser.collectAsState()
 
     var currentDestination by remember { mutableStateOf(AppDestination.SPLASH) }
-    var selectedTab by remember { mutableStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(0) }
     var activeToolFromScanner by remember { mutableStateOf<String?>(null) }
     var isOnboardingGoogleLoading by remember { mutableStateOf(false) }
 
@@ -126,6 +131,13 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
 
     val appLockEnabled by viewModel.appLockEnabled.collectAsState()
     var appLockPassed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentDestination) {
+        if (currentDestination == AppDestination.MAIN_TABS && exportPagesList.isNotEmpty()) {
+            exportPagesList = emptyList()
+        }
+    }
+
     DisposableEffect(Unit) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
@@ -138,8 +150,16 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
         }
     }
 
+    val isPreAuthScreen = currentDestination in setOf(
+        AppDestination.SPLASH,
+        AppDestination.ONBOARDING,
+        AppDestination.AUTH,
+        AppDestination.SETUP_WIZARD
+    )
+
     BackHandler(
-        enabled = currentDestination != AppDestination.MAIN_TABS || (currentDestination == AppDestination.MAIN_TABS && selectedTab != 0)
+        enabled = !isPreAuthScreen &&
+            (currentDestination != AppDestination.MAIN_TABS || selectedTab != 0)
     ) {
         if (currentDestination != AppDestination.MAIN_TABS) {
             currentDestination = AppDestination.MAIN_TABS
@@ -282,6 +302,7 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
                     currentDestination = AppDestination.DOCUMENT_EDITOR
                 },
                 onDoneOpenDocument = { doc ->
+                    exportPagesList = emptyList()
                     openDocumentDedicated(doc)
                 }
             )
@@ -322,28 +343,31 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
         }
 
         AppDestination.AI_CHAT -> {
+            val isImeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
-                    BottomNavWithCenterFab(
-                        selectedTab = selectedTab,
-                        onTabSelected = { tab ->
-                            activeToolFromScanner = null
-                            selectedTab = tab
-                            currentDestination = AppDestination.MAIN_TABS
-                        },
-                        onCenterScanClicked = {
-                            activeToolFromScanner = null
-                            currentDestination = AppDestination.SCANNER_CAMERA
-                        }
-                    )
+                    if (!isImeOpen) {
+                        BottomNavWithCenterFab(
+                            selectedTab = selectedTab,
+                            onTabSelected = { tab ->
+                                activeToolFromScanner = null
+                                selectedTab = tab
+                                currentDestination = AppDestination.MAIN_TABS
+                            },
+                            onCenterScanClicked = {
+                                activeToolFromScanner = null
+                                currentDestination = AppDestination.SCANNER_CAMERA
+                            }
+                        )
+                    }
                 }
             ) { padding ->
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = padding.calculateBottomPadding())
+                        .padding(bottom = if (isImeOpen) 0.dp else padding.calculateBottomPadding())
                         .statusBarsPadding()
                 ) {
                     AiChatScreen(viewModel = viewModel)
@@ -445,7 +469,15 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
                                     selectedTab = 3
                                 },
                                 onImportFileClicked = { currentDestination = AppDestination.IMPORT_FILES },
-                                onNavigateToProfile = { selectedTab = 4 }
+                                onNavigateToProfile = { selectedTab = 4 },
+                                onNavigateToFiles = {
+                                    activeToolFromScanner = null
+                                    selectedTab = 1
+                                },
+                                onOpenToolDirect = { toolId ->
+                                    activeToolFromScanner = toolId
+                                    selectedTab = 3
+                                }
                             )
 
                             1 -> FileManagerScreen(
@@ -474,7 +506,12 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
                                 onNavigateToDocPreview = openDocumentDedicated,
                                 onNavigateToTools = { selectedTab = 3 },
                                 onImportFileClicked = { currentDestination = AppDestination.IMPORT_FILES },
-                                onNavigateToProfile = { selectedTab = 4 }
+                                onNavigateToProfile = { selectedTab = 4 },
+                                onNavigateToFiles = { selectedTab = 1 },
+                                onOpenToolDirect = { toolId ->
+                                    activeToolFromScanner = toolId
+                                    selectedTab = 3
+                                }
                             )
                         }
                     }
@@ -515,7 +552,7 @@ fun BottomNavWithCenterFab(
                 selected = selectedTab == 0,
                 onClick = { onTabSelected(0) },
                 icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
-                label = { Text("HOME", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp) },
+                label = { Text("HOME", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, maxLines = 1) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = primaryColor,
                     selectedTextColor = primaryColor,
@@ -529,7 +566,7 @@ fun BottomNavWithCenterFab(
                 selected = selectedTab == 1,
                 onClick = { onTabSelected(1) },
                 icon = { Icon(Icons.Default.Folder, contentDescription = "Files") },
-                label = { Text("FILES", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp) },
+                label = { Text("FILES", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, maxLines = 1) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = primaryColor,
                     selectedTextColor = primaryColor,
@@ -582,7 +619,7 @@ fun BottomNavWithCenterFab(
                 selected = selectedTab == 3,
                 onClick = { onTabSelected(3) },
                 icon = { Icon(Icons.Default.Build, contentDescription = "Tools") },
-                label = { Text("TOOLS", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp) },
+                label = { Text("TOOLS", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, maxLines = 1) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = primaryColor,
                     selectedTextColor = primaryColor,
@@ -596,7 +633,7 @@ fun BottomNavWithCenterFab(
                 selected = selectedTab == 4,
                 onClick = { onTabSelected(4) },
                 icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
-                label = { Text("USER", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp) },
+                label = { Text("USER", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp, maxLines = 1) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = primaryColor,
                     selectedTextColor = primaryColor,
@@ -620,7 +657,10 @@ private fun AppLockScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -654,7 +694,7 @@ private fun AppLockScreen(
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 isError = error,
-                modifier = Modifier.fillMaxWidth(0.7f)
+                modifier = Modifier.fillMaxWidth(0.75f)
             )
             if (error) {
                 Spacer(modifier = Modifier.height(6.dp))
@@ -673,7 +713,7 @@ private fun AppLockScreen(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
-                modifier = Modifier.fillMaxWidth(0.7f)
+                modifier = Modifier.fillMaxWidth(0.75f)
             ) {
                 Text("Unlock", fontWeight = FontWeight.Bold)
             }
