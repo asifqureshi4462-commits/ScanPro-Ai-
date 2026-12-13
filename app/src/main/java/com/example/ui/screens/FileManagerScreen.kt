@@ -22,6 +22,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdCard
@@ -86,6 +88,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,6 +108,7 @@ import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -139,7 +143,6 @@ private fun hasDeviceStorageAccess(context: Context): Boolean {
 private fun findSdCardRoots(context: Context): List<File> {
     val roots = mutableListOf<File>()
     val externalDirs = context.getExternalFilesDirs(null)
-    // Index 0 is primary internal storage; index 1+ are removable SD cards / USB volumes
     externalDirs.drop(1).forEach { dir ->
         if (dir != null) {
             val path = dir.absolutePath
@@ -242,6 +245,7 @@ fun FileManagerScreen(
     onBackClicked: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val isGridView by viewModel.viewModeGrid.collectAsState()
     val appDocuments by viewModel.documents.collectAsState()
@@ -272,6 +276,15 @@ fun FileManagerScreen(
     var isOpeningDriveFile by remember { mutableStateOf(false) }
 
     val isGoogleUser = currentUser?.authProvider == "google"
+
+    fun openDocumentAsync(doc: ScannedDocument) {
+        scope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                attachReadableTextIfNeeded(doc)
+            }
+            onOpenDocument(prepared)
+        }
+    }
 
     val allFilesSettingsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -370,7 +383,6 @@ fun FileManagerScreen(
             }
     }
 
-    // Scan real device folders when Internal, SD Card, or Downloads tab is active
     LaunchedEffect(activeStorageTab, hasStoragePerm, refreshTrigger) {
         if (!hasStoragePerm) {
             hasStoragePerm = hasDeviceStorageAccess(context)
@@ -453,7 +465,7 @@ fun FileManagerScreen(
         val base = when (activeStorageTab) {
             0 -> internalFiles
             1 -> sdCardFiles
-            2 -> appDocuments.sortedByDescending { it.updatedAt } // Recent = App created/edited docs
+            2 -> appDocuments.sortedByDescending { it.updatedAt }
             3 -> downloadFiles
             4 -> appDocuments.filter { it.isFavorite }
             else -> emptyList()
@@ -484,7 +496,6 @@ fun FileManagerScreen(
         }
     }
 
-    // Rename Dialog
     if (documentToRename != null) {
         AlertDialog(
             onDismissRequest = { documentToRename = null },
@@ -512,14 +523,17 @@ fun FileManagerScreen(
                         if (doc != null && newName.isNotBlank()) {
                             if (doc.id > 0L) {
                                 viewModel.renameDocument(doc, newName)
+                                Toast.makeText(context, "Renamed to $newName", Toast.LENGTH_SHORT).show()
                             } else {
                                 val oldFile = File(doc.filePath)
                                 val target = File(oldFile.parentFile, newName)
                                 if (oldFile.exists() && oldFile.renameTo(target)) {
                                     refreshTrigger++
+                                    Toast.makeText(context, "Renamed to $newName", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Could not rename file on storage", Toast.LENGTH_SHORT).show()
                                 }
                             }
-                            Toast.makeText(context, "Renamed to $newName", Toast.LENGTH_SHORT).show()
                         }
                         documentToRename = null
                     }
@@ -535,7 +549,6 @@ fun FileManagerScreen(
         )
     }
 
-    // Create Folder Dialog
     if (showCreateFolderDialog) {
         AlertDialog(
             onDismissRequest = { showCreateFolderDialog = false },
@@ -566,10 +579,9 @@ fun FileManagerScreen(
                                 val newFolder = File(docsDir, clean)
                                 if (!newFolder.exists()) newFolder.mkdirs()
                                 refreshTrigger++
-                                Toast.makeText(context, "Folder created: Documents/$clean", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Folder created at Documents/$clean", Toast.LENGTH_LONG).show()
                             } else {
-                                viewModel.selectedCategory.value = clean
-                                Toast.makeText(context, "Category selected: $clean", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Grant Files Access to create folders on storage", Toast.LENGTH_SHORT).show()
                             }
                         }
                         showCreateFolderDialog = false
@@ -592,7 +604,6 @@ fun FileManagerScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Storage Selector Bar
         ScrollableTabRow(
             selectedTabIndex = activeStorageTab,
             containerColor = MaterialTheme.colorScheme.surface,
@@ -629,8 +640,11 @@ fun FileManagerScreen(
             }
         }
 
-        // Search & Filter Row (Fixed height so placeholder text is never clipped)
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+        // Full-Width Search + Clean Action Controls Row (No Squeezing on Mobile!)
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -669,18 +683,25 @@ fun FileManagerScreen(
                     ),
                     modifier = Modifier.weight(1f)
                 )
+            }
 
-                Spacer(modifier = Modifier.width(8.dp))
-
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Box {
-                    IconButton(
-                        onClick = { showSortMenu = true },
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { showSortMenu = true }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Default.Sort, contentDescription = "Sort", tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(Icons.Default.Sort, contentDescription = "Sort", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sort: $sortOrder", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
 
                     DropdownMenu(
@@ -699,36 +720,36 @@ fun FileManagerScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
-
                 IconButton(
                     onClick = { viewModel.viewModeGrid.value = !isGridView },
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     Icon(
                         imageVector = if (isGridView) Icons.Default.List else Icons.Default.GridView,
                         contentDescription = "Toggle View",
-                        tint = MaterialTheme.colorScheme.onSurface
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-
-                Spacer(modifier = Modifier.width(6.dp))
 
                 IconButton(
                     onClick = { showCreateFolderDialog = true },
                     modifier = Modifier
-                        .size(46.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.primaryContainer)
                 ) {
-                    Icon(Icons.Default.CreateNewFolder, contentDescription = "New Folder", tint = MaterialTheme.colorScheme.primary)
+                    Icon(
+                        Icons.Default.CreateNewFolder,
+                        contentDescription = "New Folder",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(fileTypesList) { type ->
@@ -758,8 +779,15 @@ fun FileManagerScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("${selectedForMulti.size} selected", color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
-                Row {
+                Text(
+                    text = "${selectedForMulti.size} selected",
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = {
                             val selectedDocs = activeLocalDocs.filter { it.id in selectedForMulti }
@@ -779,8 +807,17 @@ fun FileManagerScreen(
                         onClick = {
                             val selectedDocs = activeLocalDocs.filter { it.id in selectedForMulti }
                             if (selectedDocs.isNotEmpty()) {
-                                createZipFromDocs(context, selectedDocs, viewModel)
                                 selectedForMulti = emptySet()
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        createZipFromDocs(context, selectedDocs, viewModel)
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        result ?: "ZIP Compression failed",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                             }
                         }
                     ) {
@@ -788,7 +825,7 @@ fun FileManagerScreen(
                     }
 
                     TextButton(onClick = { selectedForMulti = emptySet() }) {
-                        Text("Deselect", color = MaterialTheme.colorScheme.primary)
+                        Text("Clear", color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -891,6 +928,7 @@ fun FileManagerScreen(
                     else -> {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 76.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(filteredDriveFiles, key = { it.id }) { item ->
@@ -907,7 +945,7 @@ fun FileManagerScreen(
                                                 item = item,
                                                 onOpened = { openedDoc ->
                                                     isOpeningDriveFile = false
-                                                    onOpenDocument(attachReadableTextIfNeeded(openedDoc))
+                                                    openDocumentAsync(openedDoc)
                                                 },
                                                 onError = { err ->
                                                     isOpeningDriveFile = false
@@ -925,7 +963,6 @@ fun FileManagerScreen(
             return
         }
 
-        // DEVICE STORAGE PERMISSION PROMPT FOR INTERNAL / SD CARD / DOWNLOADS
         val needsDeviceStorageBanner = (activeStorageTab == 0 || activeStorageTab == 1 || activeStorageTab == 3) && !hasStoragePerm
         if (needsDeviceStorageBanner) {
             Box(
@@ -967,7 +1004,6 @@ fun FileManagerScreen(
             return
         }
 
-        // DEVICE / APP DOCUMENT LIST OR GRID
         if (isScanningStorage) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -1012,6 +1048,7 @@ fun FileManagerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(bottom = 76.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -1024,7 +1061,7 @@ fun FileManagerScreen(
                             if (selectedForMulti.isNotEmpty()) {
                                 selectedForMulti = if (doc.id in selectedForMulti) selectedForMulti - doc.id else selectedForMulti + doc.id
                             } else {
-                                onOpenDocument(attachReadableTextIfNeeded(doc))
+                                openDocumentAsync(doc)
                             }
                         },
                         onLongClick = { selectedForMulti = selectedForMulti + doc.id },
@@ -1037,6 +1074,7 @@ fun FileManagerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(bottom = 76.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(activeLocalDocs) { doc ->
@@ -1048,7 +1086,7 @@ fun FileManagerScreen(
                             if (selectedForMulti.isNotEmpty()) {
                                 selectedForMulti = if (doc.id in selectedForMulti) selectedForMulti - doc.id else selectedForMulti + doc.id
                             } else {
-                                onOpenDocument(attachReadableTextIfNeeded(doc))
+                                openDocumentAsync(doc)
                             }
                         },
                         onLongClick = { selectedForMulti = selectedForMulti + doc.id },
@@ -1061,8 +1099,12 @@ fun FileManagerScreen(
                             if (doc.id > 0L) {
                                 viewModel.deleteDocument(doc)
                             } else {
-                                runCatching { File(doc.filePath).delete() }
-                                refreshTrigger++
+                                val deleted = runCatching { File(doc.filePath).delete() }.getOrDefault(false)
+                                if (deleted) {
+                                    refreshTrigger++
+                                } else {
+                                    Toast.makeText(context, "Could not delete file from storage", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     )
@@ -1242,7 +1284,7 @@ fun FileManagerListItem(
 
             Box {
                 IconButton(onClick = { showMenu = true }) {
-                    Icon(Icons.Default.List, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(Icons.Default.MoreVert, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
@@ -1382,17 +1424,25 @@ fun formatFileSize(bytes: Long): String {
     }
 }
 
-fun createZipFromDocs(context: Context, docs: List<ScannedDocument>, viewModel: ScanProViewModel) {
-    try {
-        val zipFile = File(context.filesDir, "Archive_${System.currentTimeMillis()}.zip")
+fun createZipFromDocs(context: Context, docs: List<ScannedDocument>, viewModel: ScanProViewModel): String? {
+    return try {
+        val dir = File(context.filesDir, "archives").apply { if (!exists()) mkdirs() }
+        val zipFile = File(dir, "Archive_${System.currentTimeMillis()}.zip")
+        var packedCount = 0
+        val seenNames = mutableSetOf<String>()
+
         ZipOutputStream(FileOutputStream(zipFile)).use { out ->
             for (doc in docs) {
                 val f = File(doc.filePath)
                 if (f.exists()) {
-                    val entry = ZipEntry(f.name)
-                    out.putNextEntry(entry)
+                    var entryName = f.name
+                    if (!seenNames.add(entryName)) {
+                        entryName = "${f.nameWithoutExtension}_${packedCount}.${f.extension}"
+                    }
+                    out.putNextEntry(ZipEntry(entryName))
                     FileInputStream(f).use { input -> input.copyTo(out) }
                     out.closeEntry()
+                    packedCount++
                 }
             }
         }
@@ -1402,15 +1452,14 @@ fun createZipFromDocs(context: Context, docs: List<ScannedDocument>, viewModel: 
             filePath = zipFile.absolutePath,
             fileType = "ZIP",
             fileSizeBytes = zipFile.length(),
-            pageCount = docs.size,
+            pageCount = packedCount,
             category = "Archives",
             createdAt = System.currentTimeMillis()
         )
-
         viewModel.addNewDocument(zipDoc)
-        Toast.makeText(context, "Compressed ${docs.size} files into ZIP archive!", Toast.LENGTH_LONG).show()
+        "Compressed $packedCount file(s) into ${zipFile.name}!"
     } catch (e: Exception) {
         e.printStackTrace()
-        Toast.makeText(context, "ZIP Compression failed: ${e.message}", Toast.LENGTH_SHORT).show()
+        null
     }
 }
