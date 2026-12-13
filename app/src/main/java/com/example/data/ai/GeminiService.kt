@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
+import kotlin.math.max
 
 enum class AiProvider(
     val displayName: String,
@@ -31,9 +32,9 @@ enum class AiProvider(
         keyHint = "sk-or-v1-...",
         presetModels = listOf(
             "openrouter/free",
-            "meta-llama/llama-3.3-70b-instruct:free",
             "google/gemma-3-27b-it:free",
             "qwen/qwen2.5-vl-72b-instruct:free",
+            "meta-llama/llama-3.3-70b-instruct:free",
             "mistralai/mistral-small-3.1-24b-instruct:free"
         )
     ),
@@ -357,14 +358,31 @@ class GeminiService {
         client.newCall(reqBuilder.build()).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                return parseErrorMessage(raw, response.code)
+                val baseErr = parseErrorMessage(raw, response.code)
+                if (isOpenRouter && bitmap != null &&
+                    (response.code == 400 || response.code == 404)
+                ) {
+                    return "$baseErr\n\nTip: Selected OpenRouter model may not support images. Try 'google/gemma-3-27b-it:free' or 'qwen/qwen2.5-vl-72b-instruct:free' in AI Settings."
+                }
+                return baseErr
             }
             val json = JSONObject(raw)
             val choices = json.optJSONArray("choices")
             if (choices != null && choices.length() > 0) {
                 val msg = choices.optJSONObject(0)?.optJSONObject("message")
-                val text = msg?.optString("content", "")?.trim()
-                if (!text.isNullOrEmpty()) return text
+                val rawContent = msg?.opt("content")
+                val text = when (rawContent) {
+                    is String -> rawContent.trim()
+                    is JSONArray -> buildString {
+                        for (i in 0 until rawContent.length()) {
+                            val item = rawContent.optJSONObject(i)
+                            val t = item?.optString("text", "").orEmpty()
+                            if (t.isNotBlank()) append(t).append("\n")
+                        }
+                    }.trim()
+                    else -> msg?.optString("content", "")?.trim().orEmpty()
+                }
+                if (text.isNotEmpty()) return text
             }
             return "Empty response from AI provider."
         }
@@ -500,8 +518,23 @@ class GeminiService {
     }
 
     private fun bitmapToBase64(bitmap: Bitmap): String {
+        val maxDim = 1280
+        val longest = max(bitmap.width, bitmap.height)
+        val scaled = if (longest > maxDim) {
+            val scale = maxDim.toFloat() / longest
+            Bitmap.createScaledBitmap(
+                bitmap,
+                max(1, (bitmap.width * scale).toInt()),
+                max(1, (bitmap.height * scale).toInt()),
+                true
+            )
+        } else {
+            bitmap
+        }
+
         val outputStream = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, outputStream)
+        scaled.compress(Bitmap.CompressFormat.JPEG, 82, outputStream)
+        if (scaled !== bitmap) scaled.recycle()
         val bytes = outputStream.toByteArray()
         return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
