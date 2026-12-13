@@ -21,12 +21,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DarkMode
@@ -76,7 +80,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -110,6 +117,7 @@ fun ProfileScreen(
     var showCloudModal by remember { mutableStateOf(false) }
     var showLanguageModal by remember { mutableStateOf(false) }
     var showAboutModal by remember { mutableStateOf(false) }
+    var showPrivacyPolicyModal by remember { mutableStateOf(false) }
     var showSetPinDialog by remember { mutableStateOf(false) }
 
     val user = currentUser
@@ -207,7 +215,6 @@ fun ProfileScreen(
 
     val primaryCyan = MaterialTheme.colorScheme.primary
 
-    // App Lock & Security Modal
     if (showSecurityModal) {
         AlertDialog(
             onDismissRequest = { showSecurityModal = false },
@@ -263,7 +270,6 @@ fun ProfileScreen(
         )
     }
 
-    // Set/Change PIN Dialog
     if (showSetPinDialog) {
         var newPin by remember { mutableStateOf("") }
         var confirmPin by remember { mutableStateOf("") }
@@ -276,17 +282,21 @@ fun ProfileScreen(
                 Column {
                     OutlinedTextField(
                         value = newPin,
-                        onValueChange = { if (it.length <= 6) newPin = it.filter { c -> c.isDigit() } },
+                        onValueChange = { if (it.length <= 6) { newPin = it.filter { c -> c.isDigit() }; pinError = null } },
                         label = { Text("New PIN (4-6 digits)") },
                         singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = confirmPin,
-                        onValueChange = { if (it.length <= 6) confirmPin = it.filter { c -> c.isDigit() } },
+                        onValueChange = { if (it.length <= 6) { confirmPin = it.filter { c -> c.isDigit() }; pinError = null } },
                         label = { Text("Confirm PIN") },
                         singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         modifier = Modifier.fillMaxWidth()
                     )
                     pinError?.let {
@@ -321,7 +331,6 @@ fun ProfileScreen(
         )
     }
 
-    // Cloud Backup & Sync Modal
     if (showCloudModal) {
         AlertDialog(
             onDismissRequest = { showCloudModal = false },
@@ -360,7 +369,6 @@ fun ProfileScreen(
         )
     }
 
-    // OCR & App Language Modal
     if (showLanguageModal) {
         AlertDialog(
             onDismissRequest = { showLanguageModal = false },
@@ -396,7 +404,61 @@ fun ProfileScreen(
         )
     }
 
-    // About ScanPro AI Modal
+    if (showPrivacyPolicyModal) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyPolicyModal = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.PrivacyTip, contentDescription = null, tint = primaryCyan)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Privacy Policy & Terms", fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("1. Local-First Processing", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        "Camera scanning, perspective cropping, filters, and PDF encryption/merging run locally on your device. Your scanned documents stay in your device storage unless you explicitly upload or share them.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text("2. AI Services (Optional)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        "When you use AI OCR, Summarize, Translate, or Chat, the selected text/image is sent directly to the AI provider you configured in AI Settings (OpenRouter, Gemini, OpenAI, or Claude) using your own API key.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text("3. Google Drive & Firebase", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        "Google Drive access is requested only when you explicitly connect Drive or upload a file. Authentication uses Firebase Auth or Guest offline mode.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text("4. Security & Passwords", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        "Protected PDFs use 128-bit AES encryption. Passwords cannot be recovered if lost.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showPrivacyPolicyModal = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = primaryCyan, contentColor = MaterialTheme.colorScheme.onPrimary)
+                ) {
+                    Text("I Understand", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
     if (showAboutModal) {
         AlertDialog(
             onDismissRequest = { showAboutModal = false },
@@ -426,7 +488,7 @@ fun ProfileScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "ScanPro AI is an all-in-one AI Document Scanner, OCR Engine, PDF Suite, and Cloud Vault powered by Gemini AI.",
+                        text = "ScanPro AI is an all-in-one AI Document Scanner, OCR Engine, PDF Suite, and Cloud Vault.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -504,7 +566,10 @@ fun ProfileScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable { openUrl("https://www.termsfeed.com/live/00000000-0000-0000-0000-000000000000") }
+                            .clickable {
+                                showAboutModal = false
+                                showPrivacyPolicyModal = true
+                            }
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -529,7 +594,6 @@ fun ProfileScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // User Profile Header Card (Centered + Gmail Profile Photo)
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -591,7 +655,6 @@ fun ProfileScreen(
             }
         }
 
-        // Google Drive Storage Card (Shown ONLY when logged in with Google/Gmail)
         if (isGoogleUser) {
             item {
                 Card(
@@ -704,7 +767,6 @@ fun ProfileScreen(
             }
         }
 
-        // Theme Mode Selector Card
         item {
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -775,7 +837,7 @@ fun ProfileScreen(
                                         shape = RoundedCornerShape(12.dp)
                                     )
                                     .clickable { viewModel.setThemeMode(mode) }
-                                    .padding(vertical = 10.dp),
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(
@@ -786,14 +848,16 @@ fun ProfileScreen(
                                         imageVector = icon,
                                         contentDescription = null,
                                         tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = label,
                                         fontSize = 12.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -803,13 +867,12 @@ fun ProfileScreen(
             }
         }
 
-        // Settings Menu List
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ProfileOptionRow(
                     icon = Icons.Default.Security,
                     title = "App Lock & Security Settings",
-                    subtitle = if (appLockEnabled) "PIN lock enabled" else "PIN lock, biometrics & encryption",
+                    subtitle = if (appLockEnabled) "PIN lock enabled" else "PIN lock & security",
                     color = MaterialTheme.colorScheme.primary,
                     onClick = { showSecurityModal = true }
                 )
@@ -817,7 +880,7 @@ fun ProfileScreen(
                 ProfileOptionRow(
                     icon = Icons.Default.CloudSync,
                     title = "Cloud Backup & Vault Sync",
-                    subtitle = if (isSyncing) "Syncing..." else "Firebase cloud sync & backup",
+                    subtitle = if (isSyncing) "Syncing..." else "Firebase cloud metadata sync",
                     color = MaterialTheme.colorScheme.secondary,
                     onClick = { showCloudModal = true }
                 )
@@ -862,6 +925,8 @@ fun ProfileScreen(
                 )
             }
         }
+
+        item { Spacer(modifier = Modifier.height(60.dp)) }
     }
 }
 
