@@ -59,6 +59,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,11 +96,24 @@ fun ToolsScreen(
 ) {
     var activeToolId by remember(initialToolId) { mutableStateOf(initialToolId) }
 
+    LaunchedEffect(activeToolId) {
+        when (activeToolId) {
+            "slides", "scan_doc" -> {
+                activeToolId = null
+                onNavigateToCamera()
+            }
+            "ai_chat" -> {
+                activeToolId = null
+                onNavigateToAiChat()
+            }
+        }
+    }
+
     BackHandler(enabled = activeToolId != null) {
         activeToolId = null
     }
 
-    if (activeToolId != null) {
+    if (activeToolId != null && activeToolId !in setOf("slides", "scan_doc", "ai_chat")) {
         when (activeToolId) {
             "qr_scan", "scan_code", "barcode_scan" -> RealQrScannerScreen(onBackClicked = { activeToolId = null })
 
@@ -262,16 +276,6 @@ fun ToolsScreen(
                 onNavigateToDocPreview = onNavigateToDocPreview
             )
 
-            "slides", "scan_doc" -> {
-                onNavigateToCamera()
-                activeToolId = null
-            }
-
-            "ai_chat" -> {
-                onNavigateToAiChat()
-                activeToolId = null
-            }
-
             else -> {
                 OcrTextToolScreen(
                     viewModel = viewModel,
@@ -291,17 +295,17 @@ fun ToolsScreen(
         DedicatedToolItem("question_set", "Question Set", "Extract questions from test papers", "OCR", Icons.Default.Description, Color(0xFFA855F7)),
         DedicatedToolItem("id_photo_maker", "ID Photo Maker", "Standard passport photo print sheet", "SCAN", Icons.Default.Badge, Color(0xFFA855F7)),
         DedicatedToolItem("timestamp", "Timestamp Stamp", "Burn date & time on scans", "SCAN", Icons.Default.Timer, Color(0xFFF97316)),
-        DedicatedToolItem("smart_eraser", "Smart Eraser", "Inpaint & remove unwanted marks", "ENHANCE", Icons.Default.AutoAwesome, Color(0xFF10B981)),
+        DedicatedToolItem("smart_eraser", "Smart Eraser", "Brush away stamps, marks & stains", "ENHANCE", Icons.Default.AutoAwesome, Color(0xFF10B981)),
         DedicatedToolItem("count_cam", "CountCam", "Count objects via photo touch", "ENHANCE", Icons.Default.CropFree, Color(0xFFA855F7)),
-        DedicatedToolItem("book", "Book Scan", "Curve flattening & clean enhancement", "SCAN", Icons.Default.Book, Color(0xFF8B5CF6)),
-        DedicatedToolItem("whiteboard", "Whiteboard", "Reflection & glare reduction", "SCAN", Icons.Default.CameraAlt, Color(0xFF10B981)),
+        DedicatedToolItem("book", "Book Scan", "Edge crop & clean enhancement", "SCAN", Icons.Default.Book, Color(0xFF8B5CF6)),
+        DedicatedToolItem("whiteboard", "Whiteboard", "Capture & save whiteboard notes as PDF", "SCAN", Icons.Default.CameraAlt, Color(0xFF10B981)),
         DedicatedToolItem("id_cards", "ID Cards", "Front & Back on single PDF page", "SCAN", Icons.Default.Badge, Color(0xFFEC4899)),
         DedicatedToolItem("scan_doc", "Document Scan", "Live edge detection camera scanner", "SCAN", Icons.Default.DocumentScanner, Color(0xFF06B6D4)),
         DedicatedToolItem("slides", "Slides", "Presentation slide sequence scan", "SCAN", Icons.Default.Slideshow, Color(0xFF2563EB)),
 
         DedicatedToolItem("extract_text", "Extract Text", "Extract editable text with AI", "OCR", Icons.Default.AutoAwesome, Color(0xFFA855F7)),
-        DedicatedToolItem("ocr_pdf", "OCR PDF", "Make scanned PDF searchable", "OCR", Icons.Default.PictureAsPdf, Color(0xFFEF4444)),
-        DedicatedToolItem("translate_text", "Translate Text", "Multi-language document translation", "OCR", Icons.Default.Translate, Color(0xFF3B82F6)),
+        DedicatedToolItem("ocr_pdf", "OCR PDF", "Extract & export text from PDF pages", "OCR", Icons.Default.PictureAsPdf, Color(0xFFEF4444)),
+        DedicatedToolItem("translate_text", "Translate Text", "Multi-language OCR & translation", "OCR", Icons.Default.Translate, Color(0xFF3B82F6)),
 
         DedicatedToolItem("merge", "Merge PDFs", "Combine multiple PDF files", "PDF", Icons.Default.CallMerge, Color(0xFFEC4899)),
         DedicatedToolItem("split", "Split PDF", "Extract custom page ranges", "PDF", Icons.Default.CallSplit, Color(0xFF0284C7)),
@@ -316,8 +320,8 @@ fun ToolsScreen(
 
         DedicatedToolItem("pdf_to_jpg", "PDF → JPG", "Render pages as HD image files", "CONVERT", Icons.Default.Image, Color(0xFFEC4899)),
         DedicatedToolItem("img2pdf", "JPG → PDF", "Combine photos into single PDF", "CONVERT", Icons.Default.PictureAsPdf, Color(0xFF0EA5E9)),
-        DedicatedToolItem("word_to_pdf", "Word → PDF", "Render DOCX into PDF document", "CONVERT", Icons.Default.Description, Color(0xFF1D4ED8)),
-        DedicatedToolItem("excel_to_pdf", "Excel → PDF", "Export spreadsheets to PDF", "CONVERT", Icons.Default.TableChart, Color(0xFF059669))
+        DedicatedToolItem("word_to_pdf", "Word → PDF", "Render DOCX / TXT into PDF", "CONVERT", Icons.Default.Description, Color(0xFF1D4ED8)),
+        DedicatedToolItem("excel_to_pdf", "Excel → PDF", "Export XLSX / CSV to PDF", "CONVERT", Icons.Default.TableChart, Color(0xFF059669))
     )
 
     var query by remember { mutableStateOf("") }
@@ -356,7 +360,9 @@ fun ToolsScreen(
                 Text(
                     "Search tools (text, word, excel, sign, qr...)",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             },
             leadingIcon = {
@@ -428,7 +434,13 @@ fun ToolsScreen(
                                     .fillMaxHeight()
                                     .heightIn(min = 118.dp)
                                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-                                    .clickable { activeToolId = tool.id }
+                                    .clickable {
+                                        when (tool.id) {
+                                            "slides", "scan_doc" -> onNavigateToCamera()
+                                            "ai_chat" -> onNavigateToAiChat()
+                                            else -> activeToolId = tool.id
+                                        }
+                                    }
                             ) {
                                 Column(
                                     modifier = Modifier
@@ -477,6 +489,6 @@ fun ToolsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(24.dp))
     }
 }
