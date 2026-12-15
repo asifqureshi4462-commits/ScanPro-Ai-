@@ -13,8 +13,18 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.core.content.FileProvider
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -90,7 +100,13 @@ object PdfEngine {
         previewBitmap: Bitmap? = null
     ): File = withContext(Dispatchers.IO) {
         if (previewBitmap != null) {
-            createPdfFromBitmaps(context, listOf(previewBitmap), formatScanProFileName("pdf"))
+            createPdfWithOcr(
+                context = context,
+                pages = listOf(ScannedPageData(bitmap = previewBitmap, ocrText = ocrText, pageIndex = 1)),
+                title = title,
+                ocrMode = OcrPdfMode.SEARCHABLE_OVERLAY,
+                outputFileName = formatScanProFileName("pdf")
+            )
         } else {
             createPdfFromText(context, title, ocrText, formatScanProFileName("pdf"))
         }
@@ -121,6 +137,48 @@ object PdfEngine {
         outputFile
     }
 
+    private fun sanitizeWinAnsi(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            when {
+                ch == '\n' || ch == '\r' || ch == '\t' -> sb.append(if (ch == '\t') ' ' else ch)
+                ch.code in 32..126 || ch.code in 160..255 -> sb.append(ch)
+                else -> sb.append(' ')
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun wrapTextForPdfBox(
+        text: String,
+        font: PDType1Font,
+        fontSize: Float,
+        maxWidth: Float
+    ): List<String> {
+        val linesOut = mutableListOf<String>()
+        val clean = sanitizeWinAnsi(text).replace("\r\n", "\n")
+        for (paragraph in clean.split("\n")) {
+            val trimmed = paragraph.trim()
+            if (trimmed.isEmpty()) {
+                linesOut.add("")
+                continue
+            }
+            var current = ""
+            for (word in trimmed.split(Regex("\\s+"))) {
+                val candidate = if (current.isEmpty()) word else "$current $word"
+                val w = runCatching { (font.getStringWidth(candidate) / 1000f) * fontSize }.getOrDefault(candidate.length * fontSize * 0.5f)
+                if (w <= maxWidth || current.isEmpty()) {
+                    current = candidate
+                } else {
+                    linesOut.add(current)
+                    current = word
+                }
+            }
+            if (current.isNotEmpty()) linesOut.add(current)
+        }
+        return linesOut
+    }
+
     suspend fun createPdfWithOcr(
         context: Context,
         pages: List<ScannedPageData>,
@@ -132,6 +190,112 @@ object PdfEngine {
         val safeName = if (outputFileName.endsWith(".pdf", ignoreCase = true)) outputFileName else "$outputFileName.pdf"
         val outputFile = File(docsDir, safeName)
 
+        val needSearchableLayer = ocrMode == OcrPdfMode.SEARCHABLE_OVERLAY || ocrMode == OcrPdfMode.HYBRID
+        val needCompanionPage = ocrMode == OcrPdfMode.COMPANION_PAGE || ocrMode == OcrPdfMode.HYBRID
+
+        if (ocrMode != OcrPdfMode.NONE) {
+            val pdfBoxBuilt = runCatching {
+                PDFBoxResourceLoader.init(context.applicationContext)
+                val pdDoc = PDDocument()
+                try {
+                    val font = PDType1Font.HELVETICA
+                    val fontBold = PDType1Font.HELVETICA_BOLD
+                    val pageWidth = PDRectangle.A4.width // 595f
+                    val pageHeight = PDRectangle.A4.height // 842f
+                    val margin = 24f
+                    val availWidth = pageWidth - (margin * 2)
+                    val availHeight = pageHeight - (margin * 2) - 28f
+
+                    pages.forEachIndexed { pageIdx, pageData ->
+                        val bmp = pageData.getProcessedBitmap()
+                        val pdPage = PDPage(PDRectangle.A4)
+                        pdDoc.addPage(pdPage)
+
+                        val baos = ByteArrayOutputStream()
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 88, baos)
+                        val pdImage = JPEGFactory.createFromStream(pdDoc, ByteArrayInputStream(baos.toByteArray()))
+
+                        val scale = minOf(availWidth / bmp.width.toFloat().coerceAtLeast(1f), availHeight / bmp.height.toFloat().coerceAtLeast(1f))
+                        val drawWidth = bmp.width * scale
+                        val drawHeight = bmp.height * scale
+                        val left = margin + (availWidth - drawWidth) / 2f
+                        val bottomY = margin + 28f + (availHeight - drawHeight) / 2f
+
+                        PDPageContentStream(pdDoc, pdPage).use { cs ->
+                            // 1. Visual scanned image
+                            cs.drawImage(pdImage, left, bottomY, drawWidth, drawHeight)
+
+                            // 2. Real invisible searchable text layer (Mode = NEITHER)
+                            val rawOcr = pageData.ocrText
+                            if (needSearchableLayer && !rawOcr.isNullOrBlank()) {
+                                val overlayFontSize = 10f
+                                val wrapped = wrapTextForPdfBox(rawOcr, font, overlayFontSize, (drawWidth - 12f).coerceAtLeast(100f))
+                                if (wrapped.isNotEmpty()) {
+                                    val startY = (bottomY + drawHeight - 16f).coerceAtLeast(bottomY + 12f)
+                                    val maxLines = ((drawHeight - 20f) / 13f).toInt().coerceAtLeast(1)
+                                    cs.beginText()
+                                    cs.setFont(font, overlayFontSize)
+                                    cs.setRenderingMode(RenderingMode.NEITHER)
+                                    cs.newLineAtOffset(left + 6f, startY)
+                                    for (line in wrapped.take(maxLines)) {
+                                        if (line.isNotEmpty()) cs.showText(line)
+                                        cs.newLineAtOffset(0f, -13f)
+                                    }
+                                    cs.endText()
+                                }
+                            }
+
+                            // 3. Visible subtle footer
+                            cs.setRenderingMode(RenderingMode.FILL)
+                            cs.setNonStrokingColor(100, 116, 139)
+                            cs.beginText()
+                            cs.setFont(font, 9f)
+                            cs.newLineAtOffset(margin, 14f)
+                            cs.showText(sanitizeWinAnsi("Page ${pageIdx + 1} of ${pages.size} - $title"))
+                            cs.endText()
+                        }
+
+                        // 4. Optional Companion OCR Transcript Page
+                        val ocrBody = pageData.ocrText
+                        if (needCompanionPage && !ocrBody.isNullOrBlank()) {
+                            val transcriptPage = PDPage(PDRectangle.A4)
+                            pdDoc.addPage(transcriptPage)
+                            val wrappedTranscript = wrapTextForPdfBox(ocrBody, font, 11.5f, availWidth - 16f)
+                            PDPageContentStream(pdDoc, transcriptPage).use { cs ->
+                                cs.setNonStrokingColor(15, 23, 42)
+                                cs.beginText()
+                                cs.setFont(fontBold, 14f)
+                                cs.newLineAtOffset(margin + 8f, pageHeight - 48f)
+                                cs.showText(sanitizeWinAnsi("OCR Transcript - Page ${pageIdx + 1}"))
+                                cs.endText()
+
+                                cs.setNonStrokingColor(51, 65, 85)
+                                cs.beginText()
+                                cs.setFont(font, 11.5f)
+                                cs.newLineAtOffset(margin + 8f, pageHeight - 76f)
+                                val maxLinesPerPage = ((pageHeight - 120f) / 16f).toInt().coerceAtLeast(1)
+                                for (line in wrappedTranscript.take(maxLinesPerPage)) {
+                                    if (line.isNotEmpty()) cs.showText(line)
+                                    cs.newLineAtOffset(0f, -16f)
+                                }
+                                cs.endText()
+                            }
+                        }
+                    }
+
+                    pdDoc.save(outputFile)
+                } finally {
+                    pdDoc.close()
+                }
+                true
+            }.getOrDefault(false)
+
+            if (pdfBoxBuilt && outputFile.exists() && outputFile.length() > 0L) {
+                return@withContext outputFile
+            }
+        }
+
+        // Standard / Fallback Android PdfDocument path
         val pdfDocument = PdfDocument()
         val standardWidth = 595
         val standardHeight = 842
@@ -388,7 +552,7 @@ object PdfEngine {
 
         val contentTypesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-    <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+    <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
     <Default Extension="xml" ContentType="application/xml"/>
     <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
 </Types>""".trimIndent()
