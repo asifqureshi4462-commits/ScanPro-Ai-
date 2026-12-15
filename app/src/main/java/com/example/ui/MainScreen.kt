@@ -129,6 +129,9 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
     var exportPagesList by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var exportDocTitle by remember { mutableStateOf("ScanPro_Document") }
 
+    // Collage photo editor flow flag
+    var isCollageEditing by remember { mutableStateOf(false) }
+
     val appLockEnabled by viewModel.appLockEnabled.collectAsState()
     var appLockPassed by remember { mutableStateOf(false) }
 
@@ -277,15 +280,30 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
             DocumentEditorScreen(
                 viewModel = viewModel,
                 onBackToCamera = {
-                    currentDestination = AppDestination.SCANNER_CAMERA
+                    if (isCollageEditing) {
+                        isCollageEditing = false
+                        activeToolFromScanner = "collage"
+                        selectedTab = 3
+                        currentDestination = AppDestination.MAIN_TABS
+                    } else {
+                        currentDestination = AppDestination.SCANNER_CAMERA
+                    }
                 },
                 onAddMorePages = {
                     currentDestination = AppDestination.SCANNER_CAMERA
                 },
                 onProceedToExport = { renderedPages, docTitle ->
-                    exportPagesList = renderedPages
-                    exportDocTitle = docTitle
-                    currentDestination = AppDestination.DOCUMENT_EXPORT
+                    if (isCollageEditing) {
+                        isCollageEditing = false
+                        viewModel.applyEditedBitmapsToCollage(renderedPages)
+                        activeToolFromScanner = "collage"
+                        selectedTab = 3
+                        currentDestination = AppDestination.MAIN_TABS
+                    } else {
+                        exportPagesList = renderedPages
+                        exportDocTitle = docTitle
+                        currentDestination = AppDestination.DOCUMENT_EXPORT
+                    }
                 },
                 onExtractTextClicked = { doc ->
                     openDocumentDedicated(doc)
@@ -490,7 +508,11 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
                                 initialToolId = activeToolFromScanner,
                                 onNavigateToDocPreview = openDocumentDedicated,
                                 onNavigateToCamera = { currentDestination = AppDestination.SCANNER_CAMERA },
-                                onNavigateToAiChat = { currentDestination = AppDestination.AI_CHAT }
+                                onNavigateToAiChat = { currentDestination = AppDestination.AI_CHAT },
+                                onLaunchCollageEditor = {
+                                    isCollageEditing = true
+                                    currentDestination = AppDestination.DOCUMENT_EDITOR
+                                }
                             )
 
                             4 -> ProfileScreen(
