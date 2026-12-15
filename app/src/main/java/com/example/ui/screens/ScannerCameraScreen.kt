@@ -132,6 +132,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -169,6 +170,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.max
 
 data class AllFeaturesGridItem(
@@ -178,6 +180,20 @@ data class AllFeaturesGridItem(
     val badgeColor: Color,
     val category: String
 )
+
+private fun isQuadSteady(a: DocumentQuad, b: DocumentQuad): Boolean {
+    val maxDelta = maxOf(
+        abs(a.topLeft.x - b.topLeft.x),
+        abs(a.topLeft.y - b.topLeft.y),
+        abs(a.topRight.x - b.topRight.x),
+        abs(a.topRight.y - b.topRight.y),
+        abs(a.bottomRight.x - b.bottomRight.x),
+        abs(a.bottomRight.y - b.bottomRight.y),
+        abs(a.bottomLeft.x - b.bottomLeft.x),
+        abs(a.bottomLeft.y - b.bottomLeft.y)
+    )
+    return maxDelta < 0.035f
+}
 
 private fun decodeAndRotateCapturedBytes(bytes: ByteArray, degrees: Int, maxDim: Int = 2400): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -273,6 +289,7 @@ fun ScannerCameraScreen(
     val ocrLanguage by viewModel.ocrLanguage.collectAsState()
 
     var captureMode by remember { mutableStateOf(ScanCaptureMode.SINGLE) }
+    var isBookTwoPageSplit by remember { mutableStateOf(true) }
 
     val ribbonModes = listOf(
         "Slides",
@@ -304,6 +321,7 @@ fun ScannerCameraScreen(
     var aiProcessingStatus by remember { mutableStateOf("Processing...") }
 
     var qrScannedResult by remember { mutableStateOf<String?>(null) }
+    var autoStabilityHint by remember { mutableStateOf<String?>(null) }
 
     var currentTimeMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(selectedRibbonMode) {
@@ -328,10 +346,6 @@ fun ScannerCameraScreen(
 
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
-
-    val currentRibbonState by rememberUpdatedState(selectedRibbonMode)
-    val currentQrState by rememberUpdatedState(qrScannedResult)
-    val currentPrefsState by rememberUpdatedState(cameraPrefs)
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val barcodeScanner = remember {
@@ -447,12 +461,39 @@ fun ScannerCameraScreen(
                 if (captureMode == ScanCaptureMode.SINGLE) onNavigateToEditor()
             }
 
-            "Book", "Whiteboard" -> {
+            "Book" -> {
                 coroutineScope.launch(Dispatchers.IO) {
                     val quad = OpenCvDocumentDetector.detectDocumentEdges(rawBitmap)
                     val warped = OpenCvDocumentDetector.cropAndWarpPerspective(rawBitmap, quad)
-                    val filter = if (selectedRibbonMode == "Whiteboard") DocumentFilterMode.LIGHTEN else DocumentFilterMode.ENHANCE
-                    val enhanced = OpenCvDocumentDetector.applyFilter(warped, filter)
+                    if (isBookTwoPageSplit && warped.width >= 100) {
+                        val midX = warped.width / 2
+                        val leftPage = Bitmap.createBitmap(warped, 0, 0, midX, warped.height)
+                        val rightPage = Bitmap.createBitmap(warped, midX, 0, warped.width - midX, warped.height)
+                        val leftEnhanced = OpenCvDocumentDetector.applyFilter(leftPage, DocumentFilterMode.ENHANCE)
+                        val rightEnhanced = OpenCvDocumentDetector.applyFilter(rightPage, DocumentFilterMode.ENHANCE)
+                        leftPage.recycle()
+                        rightPage.recycle()
+                        withContext(Dispatchers.Main) {
+                            viewModel.addCapturedBitmap(leftEnhanced)
+                            viewModel.addCapturedBitmap(rightEnhanced)
+                            Toast.makeText(context, "Book split into 2 pages!", Toast.LENGTH_SHORT).show()
+                            if (captureMode == ScanCaptureMode.SINGLE) onNavigateToEditor()
+                        }
+                    } else {
+                        val enhanced = OpenCvDocumentDetector.applyFilter(warped, DocumentFilterMode.ENHANCE)
+                        withContext(Dispatchers.Main) {
+                            viewModel.addCapturedBitmap(enhanced)
+                            if (captureMode == ScanCaptureMode.SINGLE) onNavigateToEditor()
+                        }
+                    }
+                }
+            }
+
+            "Whiteboard" -> {
+                coroutineScope.launch(Dispatchers.IO) {
+                    val quad = OpenCvDocumentDetector.detectDocumentEdges(rawBitmap)
+                    val warped = OpenCvDocumentDetector.cropAndWarpPerspective(rawBitmap, quad)
+                    val enhanced = OpenCvDocumentDetector.applyFilter(warped, DocumentFilterMode.LIGHTEN)
                     withContext(Dispatchers.Main) {
                         viewModel.addCapturedBitmap(enhanced)
                         if (captureMode == ScanCaptureMode.SINGLE) onNavigateToEditor()
@@ -587,8 +628,73 @@ fun ScannerCameraScreen(
         }
     }
 
+    fun triggerShutterCapture() {
+        if (isCapturing || isAiModeProcessing) return
+        if (selectedRibbonMode == "Scan Code") {
+            Toast.makeText(context, "Point camera at a QR or Barcode to scan", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val capture = imageCapture
+        if (capture == null) {
+            Toast.makeText(context, "Camera is initializing, please wait...", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isCapturing = true
+        autoStabilityHint = null
+        if (cameraPrefs.shutterSound) {
+            runCatching { mediaActionSound.play(MediaActionSound.SHUTTER_CLICK) }
+        }
+        capture.takePicture(
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    coroutineScope.launch(Dispatchers.IO) {
+                        val rotated = runCatching {
+                            val buffer = image.planes[0].buffer
+                            val bytes = ByteArray(buffer.remaining())
+                            buffer.get(bytes)
+                            decodeAndRotateCapturedBytes(bytes, image.imageInfo.rotationDegrees)
+                        }.getOrNull()
+                        image.close()
+
+                        withContext(Dispatchers.Main) {
+                            isCapturing = false
+                            if (rotated != null) {
+                                handleCapturedBitmap(rotated)
+                            } else {
+                                Toast.makeText(context, "Could not process photo, please try again.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    exception.printStackTrace()
+                    isCapturing = false
+                    Toast.makeText(context, "Capture failed: ${exception.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
     val isDocumentFrameMode = selectedRibbonMode in listOf("Scan", "Book", "Whiteboard", "Slides", "ID Cards")
     val supportsBatch = selectedRibbonMode in listOf("Scan", "Slides", "Book", "Whiteboard", "Timestamp")
+
+    val currentRibbonState by rememberUpdatedState(selectedRibbonMode)
+    val currentQrState by rememberUpdatedState(qrScannedResult)
+    val currentPrefsState by rememberUpdatedState(cameraPrefs)
+    val canAutoCaptureNow by rememberUpdatedState(
+        cameraPrefs.autoCapture &&
+            isDocumentFrameMode &&
+            !isCapturing &&
+            !isAiModeProcessing &&
+            !showAllFeaturesSheet &&
+            !showSettingsDialog &&
+            !showFlashMenu &&
+            !showResolutionPicker &&
+            aiModeResultText == null
+    )
+    val autoTriggerLambda by rememberUpdatedState(::triggerShutterCapture)
 
     Box(
         modifier = Modifier
@@ -608,6 +714,9 @@ fun ScannerCameraScreen(
                     }
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                     var lastEdgeAnalysisMs = 0L
+                    var prevStableQuad: DocumentQuad? = null
+                    var stableFrames = 0
+                    var lastAutoShotMs = 0L
 
                     cameraProviderFuture.addListener({
                         try {
@@ -657,10 +766,46 @@ fun ScannerCameraScreen(
                                             }
                                         } else {
                                             val now = System.currentTimeMillis()
-                                            if (currentPrefsState.autoCrop && (now - lastEdgeAnalysisMs >= 160L)) {
+                                            if ((currentPrefsState.autoCrop || currentPrefsState.autoCapture) &&
+                                                (now - lastEdgeAnalysisMs >= 160L)
+                                            ) {
                                                 lastEdgeAnalysisMs = now
                                                 val quad = OpenCvDocumentDetector.analyzeFrame(imageProxy)
                                                 detectedQuad = quad
+
+                                                if (canAutoCaptureNow && quad.confidence >= 0.85f) {
+                                                    val prev = prevStableQuad
+                                                    if (prev != null && isQuadSteady(prev, quad)) {
+                                                        stableFrames++
+                                                        if (stableFrames >= 5 && (now - lastAutoShotMs >= 3000L)) {
+                                                            lastAutoShotMs = now
+                                                            stableFrames = 0
+                                                            prevStableQuad = null
+                                                            ContextCompat.getMainExecutor(ctx).execute {
+                                                                autoStabilityHint = null
+                                                                autoTriggerLambda()
+                                                            }
+                                                        } else {
+                                                            ContextCompat.getMainExecutor(ctx).execute {
+                                                                autoStabilityHint = "Hold steady..."
+                                                            }
+                                                        }
+                                                    } else {
+                                                        stableFrames = 0
+                                                        ContextCompat.getMainExecutor(ctx).execute {
+                                                            autoStabilityHint = null
+                                                        }
+                                                    }
+                                                    prevStableQuad = quad
+                                                } else {
+                                                    stableFrames = 0
+                                                    prevStableQuad = null
+                                                    if (autoStabilityHint != null) {
+                                                        ContextCompat.getMainExecutor(ctx).execute {
+                                                            autoStabilityHint = null
+                                                        }
+                                                    }
+                                                }
                                             }
                                             imageProxy.close()
                                         }
@@ -736,7 +881,7 @@ fun ScannerCameraScreen(
             }
         }
 
-        // GRID LINES & LIVE DOCUMENT BOUNDARY & FOCUS RETICLE
+        // GRID LINES & LIVE DOCUMENT BOUNDARY & BOOK SPINE GUIDE & FOCUS RETICLE
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (cameraPrefs.showGrid) {
                 val w = size.width
@@ -746,6 +891,19 @@ fun ScannerCameraScreen(
                 drawLine(gridColor, Offset(2f * w / 3f, 0f), Offset(2f * w / 3f, h), strokeWidth = 1.5f)
                 drawLine(gridColor, Offset(0f, h / 3f), Offset(w, h / 3f), strokeWidth = 1.5f)
                 drawLine(gridColor, Offset(0f, 2f * h / 3f), Offset(w, 2f * h / 3f), strokeWidth = 1.5f)
+            }
+
+            if (selectedRibbonMode == "Book" && isBookTwoPageSplit) {
+                val cx = size.width / 2f
+                val topY = size.height * 0.16f
+                val botY = size.height * 0.72f
+                drawLine(
+                    color = Color(0xFF16C7B5).copy(alpha = 0.85f),
+                    start = Offset(cx, topY),
+                    end = Offset(cx, botY),
+                    strokeWidth = 3f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
+                )
             }
 
             if (isDocumentFrameMode && cameraPrefs.autoCrop) {
@@ -799,7 +957,24 @@ fun ScannerCameraScreen(
                     Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (cameraPrefs.autoCapture) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF16C7B5).copy(alpha = 0.25f))
+                                .border(1.dp, Color(0xFF16C7B5), RoundedCornerShape(6.dp))
+                                .clickable {
+                                    val updated = cameraPrefs.copy(autoCapture = false)
+                                    cameraPrefs = updated
+                                    settingsManager.save(updated)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text("AUTO", color = Color(0xFF16C7B5), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+
                     IconButton(
                         onClick = { showFlashMenu = true },
                         modifier = Modifier
@@ -852,7 +1027,69 @@ fun ScannerCameraScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
+                // Auto-Capture Stability Pill
+                if (autoStabilityHint != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xFF16C7B5))
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = autoStabilityHint ?: "Hold steady...",
+                            color = Color.Black,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
                 when (selectedRibbonMode) {
+                    "Book" -> {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = if (autoStabilityHint != null) 44.dp else 8.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color.Black.copy(alpha = 0.72f))
+                                .border(1.dp, Color(0xFF16C7B5).copy(alpha = 0.6f), RoundedCornerShape(20.dp))
+                                .padding(horizontal = 4.dp, vertical = 3.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (!isBookTwoPageSplit) Color(0xFF16C7B5) else Color.Transparent)
+                                        .clickable { isBookTwoPageSplit = false }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        "1 Page",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (!isBookTwoPageSplit) Color.Black else Color.White
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (isBookTwoPageSplit) Color(0xFF16C7B5) else Color.Transparent)
+                                        .clickable { isBookTwoPageSplit = true }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        "2-Page Split",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isBookTwoPageSplit) Color.Black else Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     "ID Cards" -> {
                         Column(
                             modifier = Modifier
@@ -1142,53 +1379,7 @@ fun ScannerCameraScreen(
                             .size(76.dp)
                             .clip(CircleShape)
                             .border(3.dp, Color(0xFF16C7B5), CircleShape)
-                            .clickable {
-                                if (isCapturing || isAiModeProcessing) return@clickable
-                                if (selectedRibbonMode == "Scan Code") {
-                                    Toast.makeText(context, "Point camera at a QR or Barcode to scan", Toast.LENGTH_SHORT).show()
-                                    return@clickable
-                                }
-                                val capture = imageCapture
-                                if (capture == null) {
-                                    Toast.makeText(context, "Camera is initializing, please wait...", Toast.LENGTH_SHORT).show()
-                                    return@clickable
-                                }
-                                isCapturing = true
-                                if (cameraPrefs.shutterSound) {
-                                    runCatching { mediaActionSound.play(MediaActionSound.SHUTTER_CLICK) }
-                                }
-                                capture.takePicture(
-                                    ContextCompat.getMainExecutor(context),
-                                    object : ImageCapture.OnImageCapturedCallback() {
-                                        override fun onCaptureSuccess(image: ImageProxy) {
-                                            coroutineScope.launch(Dispatchers.IO) {
-                                                val rotated = runCatching {
-                                                    val buffer = image.planes[0].buffer
-                                                    val bytes = ByteArray(buffer.remaining())
-                                                    buffer.get(bytes)
-                                                    decodeAndRotateCapturedBytes(bytes, image.imageInfo.rotationDegrees)
-                                                }.getOrNull()
-                                                image.close()
-
-                                                withContext(Dispatchers.Main) {
-                                                    isCapturing = false
-                                                    if (rotated != null) {
-                                                        handleCapturedBitmap(rotated)
-                                                    } else {
-                                                        Toast.makeText(context, "Could not process photo, please try again.", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        override fun onError(exception: ImageCaptureException) {
-                                            exception.printStackTrace()
-                                            isCapturing = false
-                                            Toast.makeText(context, "Capture failed: ${exception.message}", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                )
-                            }
+                            .clickable { triggerShutterCapture() }
                     ) {
                         Box(
                             modifier = Modifier
@@ -1547,7 +1738,7 @@ fun ScannerCameraScreen(
             )
         }
 
-        // SETTINGS DIALOG
+        // SETTINGS DIALOG (Includes working Auto Capture toggle!)
         if (showSettingsDialog) {
             AlertDialog(
                 onDismissRequest = { showSettingsDialog = false },
@@ -1558,6 +1749,20 @@ fun ScannerCameraScreen(
                         modifier = Modifier.verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto Capture (Hold Steady)", color = Color.White)
+                                Text("Snap automatically when steady", color = Color.Gray, fontSize = 11.sp)
+                            }
+                            Switch(
+                                checked = cameraPrefs.autoCapture,
+                                onCheckedChange = {
+                                    val u = cameraPrefs.copy(autoCapture = it)
+                                    cameraPrefs = u; settingsManager.save(u)
+                                },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF16C7B5))
+                            )
+                        }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Auto Edge Frame", color = Color.White)
                             Switch(
