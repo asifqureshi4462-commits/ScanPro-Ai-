@@ -94,7 +94,8 @@ fun ToolsScreen(
     initialToolId: String? = null,
     onNavigateToDocPreview: (ScannedDocument) -> Unit,
     onNavigateToCamera: () -> Unit,
-    onNavigateToAiChat: () -> Unit = {}
+    onNavigateToAiChat: () -> Unit = {},
+    onLaunchCollageEditor: () -> Unit = {}
 ) {
     var activeToolId by remember(initialToolId) { mutableStateOf(initialToolId) }
 
@@ -120,7 +121,8 @@ fun ToolsScreen(
             "collage" -> CollageToolScreen(
                 viewModel = viewModel,
                 onBackClicked = { activeToolId = null },
-                onNavigateToDocPreview = onNavigateToDocPreview
+                onNavigateToDocPreview = onNavigateToDocPreview,
+                onLaunchCollageEditor = onLaunchCollageEditor
             )
 
             "business_card" -> BusinessCardToolScreen(
