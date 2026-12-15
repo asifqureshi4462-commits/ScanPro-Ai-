@@ -32,12 +32,14 @@ import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.ContactPhone
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -115,6 +117,18 @@ fun ToolsScreen(
 
     if (activeToolId != null && activeToolId !in setOf("slides", "scan_doc", "ai_chat")) {
         when (activeToolId) {
+            "collage" -> CollageToolScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "business_card" -> BusinessCardToolScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
             "qr_scan", "scan_code", "barcode_scan" -> RealQrScannerScreen(onBackClicked = { activeToolId = null })
 
             "pdf_to_excel", "to_excel" -> RealPdfToExcelToolScreen(
@@ -288,8 +302,10 @@ fun ToolsScreen(
     }
 
     val allTools = listOf(
-        DedicatedToolItem("text2pdf", "Text → PDF / Word", "MS Word-style rich editor & PDF/DOCX export", "UTILITIES", Icons.Default.TextFields, Color(0xFF7C3AED)),
+        DedicatedToolItem("text2pdf", "Text → PDF / Word", "MS Word rich editor, voice typing & PDF/DOCX", "UTILITIES", Icons.Default.TextFields, Color(0xFF7C3AED)),
+        DedicatedToolItem("collage", "Doc Collage", "Combine 2–4 scans onto one A4 PDF page", "UTILITIES", Icons.Default.GridView, Color(0xFF06B6D4)),
         DedicatedToolItem("scan_code", "Scan Code", "Real QR & Barcode ML Kit scanner", "UTILITIES", Icons.Default.QrCodeScanner, Color(0xFF0D9488)),
+        DedicatedToolItem("business_card", "Business Card", "Extract contact & save to Phone Contacts", "SCAN", Icons.Default.ContactPhone, Color(0xFF0EA5E9)),
         DedicatedToolItem("pdf_to_excel", "PDF → Excel", "Real AI Table & Column Extraction", "CONVERT", Icons.Default.TableChart, Color(0xFF10B981)),
         DedicatedToolItem("pdf_to_word", "PDF → Word", "Real DOCX OpenXML Document Engine", "CONVERT", Icons.Default.Description, Color(0xFF2563EB)),
         DedicatedToolItem("question_set", "Question Set", "Extract questions from test papers", "OCR", Icons.Default.Description, Color(0xFFA855F7)),
@@ -358,7 +374,7 @@ fun ToolsScreen(
             onValueChange = { query = it },
             placeholder = {
                 Text(
-                    "Search tools (text, word, excel, sign, qr...)",
+                    "Search tools (collage, card, word, excel, qr...)",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp,
                     maxLines = 1,
