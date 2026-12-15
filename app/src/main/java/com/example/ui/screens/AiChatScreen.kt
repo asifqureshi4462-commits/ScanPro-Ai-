@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
@@ -51,6 +53,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.ai.AiProvider
 import com.example.ui.ChatMessage
 import com.example.ui.ScanProViewModel
+import com.example.util.rememberVoiceInputLauncher
 
 @Composable
 fun AiChatScreen(viewModel: ScanProViewModel) {
@@ -77,9 +81,24 @@ fun AiChatScreen(viewModel: ScanProViewModel) {
     val isAiThinking by viewModel.isAiThinking.collectAsState()
     val activeDocument by viewModel.activeDocument.collectAsState()
     val aiConfig by viewModel.geminiService.config.collectAsState()
+    val ocrLanguage by viewModel.ocrLanguage.collectAsState()
 
+    val listState = rememberLazyListState()
     var userInputValue by remember { mutableStateOf("") }
     var showAiSettingsDialog by remember { mutableStateOf(false) }
+
+    val startVoiceInput = rememberVoiceInputLauncher(
+        languageName = ocrLanguage,
+        prompt = "Speak your question..."
+    ) { spoken ->
+        userInputValue = if (userInputValue.isBlank()) spoken else "$userInputValue $spoken"
+    }
+
+    LaunchedEffect(chatMessages.size) {
+        if (chatMessages.isNotEmpty()) {
+            listState.animateScrollToItem(chatMessages.lastIndex)
+        }
+    }
 
     val quickQuestions = listOf(
         "Summarize active document",
@@ -217,7 +236,7 @@ fun AiChatScreen(viewModel: ScanProViewModel) {
             .imePadding()
             .padding(16.dp)
     ) {
-        // Active AI Provider + API Key Config Bar (Replaces old Online/Offline Banner)
+        // Active AI Provider + API Key Config Bar
         Card(
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -318,6 +337,7 @@ fun AiChatScreen(viewModel: ScanProViewModel) {
 
         // Chat Message Stream
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -364,7 +384,7 @@ fun AiChatScreen(viewModel: ScanProViewModel) {
             }
         }
 
-        // Input Field Bar
+        // Input Field Bar with Voice Mic + Send
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -372,7 +392,23 @@ fun AiChatScreen(viewModel: ScanProViewModel) {
             OutlinedTextField(
                 value = userInputValue,
                 onValueChange = { userInputValue = it },
-                placeholder = { Text("Ask ${aiConfig.provider.displayName} anything...", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                placeholder = {
+                    Text(
+                        "Ask ${aiConfig.provider.displayName} anything...",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                trailingIcon = {
+                    IconButton(onClick = { startVoiceInput() }) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "Voice Input",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
