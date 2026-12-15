@@ -3,6 +3,10 @@ package com.example.ui
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.GeminiService
@@ -13,9 +17,12 @@ import com.example.data.local.DocumentRepository
 import com.example.data.local.ScanProDatabase
 import com.example.data.local.ScannedDocument
 import com.example.ui.theme.ThemeMode
+import com.example.util.CompressLevel
 import com.example.util.DocumentFilterMode
 import com.example.util.OcrPdfMode
 import com.example.util.PdfEngine
+import com.example.util.PdfOpResult
+import com.example.util.PdfToolsEngine
 import com.example.util.ScannedPageData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +46,8 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.max
+import kotlin.math.min
 
 data class ChatMessage(
     val id: String = java.util.UUID.randomUUID().toString(),
@@ -95,6 +104,69 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     val driveFilesState = MutableStateFlow(DriveFilesState())
 
     val pendingToolBitmap = MutableStateFlow<Bitmap?>(null)
+
+    // Collage state persisted across DocumentEditorScreen navigation
+    val collageSlots = MutableStateFlow<List<Bitmap?>>(listOf(null, null, null, null))
+    var pendingCollageTargetSlot: Int? = null
+
+    fun applyEditedBitmapsToCollage(edited: List<Bitmap>) {
+        if (edited.isEmpty()) {
+            pendingCollageTargetSlot = null
+            return
+        }
+        val list = collageSlots.value.toMutableList()
+        while (list.size < 4) list.add(null)
+
+        val targetIdx = pendingCollageTargetSlot
+        if (targetIdx != null && targetIdx in 0..3) {
+            list[targetIdx] = edited.first()
+            var extraIdx = 1
+            for (i in 0..3) {
+                if (extraIdx >= edited.size) break
+                if (i != targetIdx && list[i] == null) {
+                    list[i] = edited[extraIdx++]
+                }
+            }
+        } else {
+            var eIdx = 0
+            for (i in 0..3) {
+                if (eIdx >= edited.size) break
+                if (list[i] == null) {
+                    list[i] = edited[eIdx++]
+                }
+            }
+            var overwriteIdx = 0
+            while (eIdx < edited.size && overwriteIdx < 4) {
+                list[overwriteIdx] = edited[eIdx++]
+                overwriteIdx++
+            }
+        }
+        pendingCollageTargetSlot = null
+        collageSlots.value = list.toList()
+    }
+
+    fun swapCollageSlots(fromIndex: Int, toIndex: Int) {
+        if (fromIndex !in 0..3 || toIndex !in 0..3 || fromIndex == toIndex) return
+        val list = collageSlots.value.toMutableList()
+        while (list.size < 4) list.add(null)
+        val tmp = list[fromIndex]
+        list[fromIndex] = list[toIndex]
+        list[toIndex] = tmp
+        collageSlots.value = list.toList()
+    }
+
+    fun removeCollageSlot(index: Int) {
+        if (index !in 0..3) return
+        val list = collageSlots.value.toMutableList()
+        while (list.size < 4) list.add(null)
+        list[index] = null
+        collageSlots.value = list.toList()
+    }
+
+    fun clearCollageSlots() {
+        pendingCollageTargetSlot = null
+        collageSlots.value = listOf(null, null, null, null)
+    }
 
     fun setDriveLoading(loading: Boolean) {
         driveStorageInfo.value = driveStorageInfo.value.copy(
@@ -470,7 +542,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                                 .addOnCompleteListener { result ->
                                     isSyncing.value = false
                                     syncStatusMessage.value = if (result.isSuccessful) {
-                                        "Synced ${docs.size} document(s) to the cloud."
+                                        "Synced metadata for ${docs.size} document(s) to cloud."
                                     } else {
                                         "Sync failed: ${result.exception?.message}"
                                     }
@@ -675,6 +747,23 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private suspend fun loadBitmapForOcr(doc: ScannedDocument): Bitmap? = withContext(Dispatchers.IO) {
+        val file = File(doc.filePath)
+        if (!file.exists()) return@withContext null
+        val ext = doc.fileType.uppercase(Locale.US)
+        if (ext in setOf("JPG", "JPEG", "PNG", "WEBP", "IMAGE")) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            val longest = max(bounds.outWidth, bounds.outHeight)
+            while (longest / sample > 1600) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        } else {
+            PdfEngine.renderPdfPageToBitmap(getApplication(), file, 0)
+        }
+    }
+
     fun summarizeDocument(doc: ScannedDocument, onResult: (String) -> Unit) {
         viewModelScope.launch {
             val text = doc.extractedText ?: doc.title
@@ -696,10 +785,9 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                 onResult(doc.extractedText)
                 return@launch
             }
-            val file = File(doc.filePath)
-            val bmp = PdfEngine.renderPdfPageToBitmap(getApplication(), file, 0)
+            val bmp = loadBitmapForOcr(doc)
             val extracted = if (bmp != null) {
-                geminiService.extractTextFromImage(bmp, ocrLanguage.value)
+                geminiService.extractTextFromImage(bmp, ocrLanguage.value).also { bmp.recycle() }
             } else {
                 "Unable to render image for OCR."
             }
@@ -712,10 +800,9 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     fun runAiOcrOnDocument(doc: ScannedDocument) {
         viewModelScope.launch {
             processingState.value = ProcessingState(isProcessing = true, statusText = "Extracting OCR text...")
-            val file = File(doc.filePath)
-            val bmp = PdfEngine.renderPdfPageToBitmap(getApplication(), file, 0)
+            val bmp = loadBitmapForOcr(doc)
             val text = if (bmp != null) {
-                geminiService.extractTextFromImage(bmp, ocrLanguage.value)
+                geminiService.extractTextFromImage(bmp, ocrLanguage.value).also { bmp.recycle() }
             } else {
                 "No text could be extracted."
             }
@@ -748,18 +835,71 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
 
     fun watermarkDocument(doc: ScannedDocument, watermarkText: String) {
         viewModelScope.launch {
-            val updated = doc.copy(title = PdfEngine.formatScanProFileName("pdf"), updatedAt = System.currentTimeMillis())
-            dao.updateDocument(updated)
-            setActiveDocument(updated)
+            val app = getApplication<Application>()
+            val src = File(doc.filePath)
+            if (!src.exists()) return@launch
+            processingState.value = ProcessingState(isProcessing = true, statusText = "Applying watermark...")
+            val res = PdfToolsEngine.watermark(
+                context = app,
+                input = src,
+                text = watermarkText.ifBlank { "CONFIDENTIAL" },
+                opacity = 0.25f,
+                sizePercent = 0.65f,
+                rgb = Triple(128, 128, 128),
+                diagonal = true,
+                outputName = "${doc.title.removeSuffix(".pdf")}_Watermarked"
+            )
+            when (res) {
+                is PdfOpResult.Success -> {
+                    val out = res.files.first()
+                    val updated = doc.copy(
+                        id = 0L,
+                        title = out.name,
+                        filePath = out.absolutePath,
+                        fileSizeBytes = out.length(),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    val newId = dao.insertDocument(updated)
+                    setActiveDocument(updated.copy(id = newId))
+                    processingState.value = ProcessingState(isProcessing = false, completedMessage = "Watermark applied: ${out.name}")
+                }
+                is PdfOpResult.Failure -> {
+                    processingState.value = ProcessingState(isProcessing = false, errorMessage = res.message)
+                }
+            }
         }
     }
 
     fun compressDocument(doc: ScannedDocument) {
         viewModelScope.launch {
-            val newSizeBytes = (doc.fileSizeBytes * 0.6).toLong()
-            val updated = doc.copy(fileSizeBytes = newSizeBytes, updatedAt = System.currentTimeMillis())
-            dao.updateDocument(updated)
-            setActiveDocument(updated)
+            val app = getApplication<Application>()
+            val src = File(doc.filePath)
+            if (!src.exists()) return@launch
+            processingState.value = ProcessingState(isProcessing = true, statusText = "Compressing PDF...")
+            val res = PdfToolsEngine.compress(
+                context = app,
+                input = src,
+                level = CompressLevel.BALANCED,
+                outputName = "${doc.title.removeSuffix(".pdf")}_Compressed"
+            )
+            when (res) {
+                is PdfOpResult.Success -> {
+                    val out = res.files.first()
+                    val updated = doc.copy(
+                        id = 0L,
+                        title = out.name,
+                        filePath = out.absolutePath,
+                        fileSizeBytes = out.length(),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    val newId = dao.insertDocument(updated)
+                    setActiveDocument(updated.copy(id = newId))
+                    processingState.value = ProcessingState(isProcessing = false, completedMessage = res.note ?: "PDF compressed!")
+                }
+                is PdfOpResult.Failure -> {
+                    processingState.value = ProcessingState(isProcessing = false, errorMessage = res.message)
+                }
+            }
         }
     }
 
@@ -769,7 +909,11 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
             val inputFile = File(doc.filePath)
             if (inputFile.exists()) {
                 val filteredFile = PdfEngine.applyFilterToPdf(app, inputFile, filterName)
-                val updated = doc.copy(filePath = filteredFile.absolutePath, fileSizeBytes = filteredFile.length(), updatedAt = System.currentTimeMillis())
+                val updated = doc.copy(
+                    filePath = filteredFile.absolutePath,
+                    fileSizeBytes = filteredFile.length(),
+                    updatedAt = System.currentTimeMillis()
+                )
                 dao.updateDocument(updated)
                 setActiveDocument(updated)
             }
@@ -806,9 +950,52 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
 
     fun signDocument(doc: ScannedDocument, signatureBitmap: Bitmap) {
         viewModelScope.launch {
-            val updated = doc.copy(title = PdfEngine.formatScanProFileName("pdf"), updatedAt = System.currentTimeMillis())
-            dao.updateDocument(updated)
-            setActiveDocument(updated)
+            val app = getApplication<Application>()
+            val src = File(doc.filePath)
+            if (!src.exists()) return@launch
+            processingState.value = ProcessingState(isProcessing = true, statusText = "Applying signature...")
+            val signedFile = withContext(Dispatchers.IO) {
+                val count = PdfEngine.getPdfPageCount(app, src).coerceAtLeast(1)
+                val pages = mutableListOf<Bitmap>()
+                for (i in 0 until count) {
+                    PdfEngine.renderPdfPageToBitmap(app, src, i)?.let { pages.add(it) }
+                }
+                if (pages.isEmpty()) return@withContext null
+                val lastIdx = pages.lastIndex
+                val lastPage = pages[lastIdx].copy(Bitmap.Config.ARGB_8888, true)
+                val canvas = Canvas(lastPage)
+                val maxW = lastPage.width * 0.30f
+                val scale = min(maxW / signatureBitmap.width.coerceAtLeast(1), (lastPage.height * 0.15f) / signatureBitmap.height.coerceAtLeast(1))
+                val dw = (signatureBitmap.width * scale).toInt().coerceAtLeast(1)
+                val dh = (signatureBitmap.height * scale).toInt().coerceAtLeast(1)
+                val left = (lastPage.width - dw - (lastPage.width * 0.05f)).toInt()
+                val top = (lastPage.height - dh - (lastPage.height * 0.05f)).toInt()
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(signatureBitmap, null, Rect(left, top, left + dw, top + dh), paint)
+                pages[lastIdx] = lastPage
+                val out = PdfEngine.createPdfFromBitmaps(
+                    app,
+                    pages,
+                    "${doc.title.removeSuffix(".pdf")}_Signed_${System.currentTimeMillis()}.pdf"
+                )
+                pages.forEach { it.recycle() }
+                out
+            }
+            if (signedFile != null && signedFile.exists()) {
+                val updated = doc.copy(
+                    id = 0L,
+                    title = signedFile.name,
+                    filePath = signedFile.absolutePath,
+                    fileSizeBytes = signedFile.length(),
+                    category = "Signed Docs",
+                    updatedAt = System.currentTimeMillis()
+                )
+                val newId = dao.insertDocument(updated)
+                setActiveDocument(updated.copy(id = newId))
+                processingState.value = ProcessingState(isProcessing = false, completedMessage = "Signed PDF saved!")
+            } else {
+                processingState.value = ProcessingState(isProcessing = false, errorMessage = "Unable to sign PDF.")
+            }
         }
     }
 
@@ -831,26 +1018,52 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
             }
 
             val app = getApplication<Application>()
+            val ocrTexts = if (includeOcr && geminiService.isConfigured()) {
+                bitmaps.take(5).map { bmp ->
+                    geminiService.extractTextFromImage(bmp, ocrLanguage.value)
+                }
+            } else {
+                emptyList()
+            }
+
             val pages = bitmaps.mapIndexed { idx, bmp ->
                 ScannedPageData(
                     bitmap = bmp,
-                    ocrText = if (includeOcr) "Page ${idx + 1} Content" else null,
+                    ocrText = ocrTexts.getOrNull(idx),
                     pageIndex = idx + 1,
                     filterMode = filterMode
                 )
             }
 
             val generatedPdf = PdfEngine.createPdfWithOcr(app, pages, title, if (includeOcr) ocrMode else OcrPdfMode.NONE)
+            var finalPdf = generatedPdf
+            var isActuallyLocked = false
 
+            if (!password.isNullOrBlank()) {
+                val encRes = PdfToolsEngine.protect(
+                    context = app,
+                    input = generatedPdf,
+                    password = password,
+                    outputName = "${generatedPdf.nameWithoutExtension}_Locked"
+                )
+                if (encRes is PdfOpResult.Success && encRes.files.isNotEmpty()) {
+                    finalPdf = encRes.files.first()
+                    runCatching { generatedPdf.delete() }
+                    isActuallyLocked = true
+                }
+            }
+
+            val combinedOcr = ocrTexts.filter { it.isNotBlank() }.joinToString("\n\n").ifBlank { null }
             val newDoc = ScannedDocument(
-                title = generatedPdf.name,
-                filePath = generatedPdf.absolutePath,
+                title = finalPdf.name,
+                filePath = finalPdf.absolutePath,
                 fileType = "PDF",
-                fileSizeBytes = generatedPdf.length(),
+                fileSizeBytes = finalPdf.length(),
                 pageCount = bitmaps.size,
                 category = category,
-                isLocked = !password.isNullOrBlank(),
-                password = password,
+                extractedText = combinedOcr,
+                isLocked = isActuallyLocked,
+                password = null,
                 createdAt = System.currentTimeMillis()
             )
 
@@ -860,7 +1073,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
             clearCapturedBitmaps()
 
             if (shareAfterSaving) {
-                PdfEngine.sharePdf(app, generatedPdf, savedDoc.title)
+                PdfEngine.sharePdf(app, finalPdf, savedDoc.title)
             }
 
             processingState.value = ProcessingState(isProcessing = false, completedMessage = "Document saved successfully!")
@@ -905,6 +1118,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                     val bitmap = PdfEngine.renderPdfPageToBitmap(context, inputFile, pageIdx)
                     if (bitmap != null) {
                         val pageCsv = geminiService.extractTableDataFromImage(bitmap)
+                        bitmap.recycle()
                         if (pageCsv.isNotBlank()) {
                             if (csvBuilder.isNotEmpty()) csvBuilder.append("\n\n")
                             csvBuilder.append(pageCsv)
@@ -973,6 +1187,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                     val bitmap = PdfEngine.renderPdfPageToBitmap(context, inputFile, pageIdx)
                     if (bitmap != null) {
                         val pageText = geminiService.extractTextFromImage(bitmap, ocrLanguage.value)
+                        bitmap.recycle()
                         if (pageText.isNotBlank()) {
                             if (docTextBuilder.isNotEmpty()) docTextBuilder.append("\n\n")
                             docTextBuilder.append("--- PAGE ${pageIdx + 1} ---\n\n")
