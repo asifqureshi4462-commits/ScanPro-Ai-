@@ -108,6 +108,7 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("androidx.print:print:1.0.0")
     implementation(libs.mlkit.barcode.scanning)
+    implementation(libs.androidx.security.crypto)
 
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.androidx.core)
