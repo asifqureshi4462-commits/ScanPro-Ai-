@@ -7,8 +7,10 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AiResult
 import com.example.data.ai.GeminiService
 import com.example.data.auth.AuthRepository
 import com.example.data.auth.UserProfile
@@ -24,6 +26,7 @@ import com.example.util.PdfEngine
 import com.example.util.PdfOpResult
 import com.example.util.PdfToolsEngine
 import com.example.util.ScannedPageData
+import com.example.util.SecurityHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -467,10 +470,30 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
 
     val appLockEnabled = MutableStateFlow(prefs.getBoolean("app_lock_enabled", false))
 
-    fun hasAppLockPin(): Boolean = !prefs.getString("app_lock_pin", null).isNullOrBlank()
+    // -------------------------------------------------------------------------
+    // C3 FIX: Cryptographic PBKDF2 PIN hashing, salt, & brute-force delay
+    // -------------------------------------------------------------------------
+
+    private var failedPinAttempts = 0
+    private var lockoutUntilMs = 0L
+
+    fun hasAppLockPin(): Boolean {
+        val hasHash = !prefs.getString("pin_hash", null).isNullOrBlank()
+        val hasLegacy = !prefs.getString("app_lock_pin", null).isNullOrBlank()
+        return hasHash || hasLegacy
+    }
 
     fun setAppLockPin(pin: String) {
-        prefs.edit().putString("app_lock_pin", pin).apply()
+        val clean = pin.trim()
+        if (clean.length < 4) return
+        val salt = SecurityHelper.generateSalt()
+        val hash = SecurityHelper.hashPin(clean, salt)
+        val saltBase64 = Base64.encodeToString(salt, Base64.NO_WRAP)
+        prefs.edit()
+            .putString("pin_salt", saltBase64)
+            .putString("pin_hash", hash)
+            .remove("app_lock_pin") // Remove legacy plain text PIN immediately
+            .apply()
     }
 
     fun setAppLockEnabled(enabled: Boolean) {
@@ -480,7 +503,37 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun verifyAppLockPin(input: String): Boolean {
-        return input.isNotBlank() && prefs.getString("app_lock_pin", null) == input
+        val clean = input.trim()
+        if (clean.isBlank()) return false
+        val now = System.currentTimeMillis()
+        if (now < lockoutUntilMs) return false
+
+        val saltBase64 = prefs.getString("pin_salt", null)
+        val hash = prefs.getString("pin_hash", null)
+
+        val verified = if (!saltBase64.isNullOrBlank() && !hash.isNullOrBlank()) {
+            SecurityHelper.verifyPin(clean, saltBase64, hash)
+        } else {
+            // One-time legacy plain-text verification and auto-migration
+            val legacy = prefs.getString("app_lock_pin", null)
+            if (legacy == clean) {
+                setAppLockPin(clean)
+                true
+            } else {
+                false
+            }
+        }
+
+        if (verified) {
+            failedPinAttempts = 0
+            lockoutUntilMs = 0L
+        } else {
+            failedPinAttempts++
+            if (failedPinAttempts >= 5) {
+                lockoutUntilMs = System.currentTimeMillis() + 30_000L // 30-sec lockout after 5 fails
+            }
+        }
+        return verified
     }
 
     val cloudBackupEnabled = MutableStateFlow(prefs.getBoolean("cloud_backup_enabled", true))
@@ -678,7 +731,10 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                 if (body.isNotBlank()) "Document Title: ${doc.title}\n$body" else "Document Title: ${doc.title}"
             } ?: "General Document Assistant"
 
-            val response = geminiService.askDocumentQuestion(contextText, text)
+            val response = when (val res = geminiService.askDocumentQuestionResult(contextText, text)) {
+                is AiResult.Success -> res.text
+                is AiResult.Failure -> "⚠️ ${res.message}"
+            }
             val aiMsg = ChatMessageEntity(
                 sender = "ai",
                 message = response,
@@ -767,15 +823,19 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     fun summarizeDocument(doc: ScannedDocument, onResult: (String) -> Unit) {
         viewModelScope.launch {
             val text = doc.extractedText ?: doc.title
-            val summary = geminiService.summarizeDocument(text)
-            onResult(summary)
+            when (val res = geminiService.summarizeDocumentResult(text)) {
+                is AiResult.Success -> onResult(res.text)
+                is AiResult.Failure -> onResult("Error: ${res.message}")
+            }
         }
     }
 
     fun askAiQuestion(prompt: String, onResult: (String) -> Unit) {
         viewModelScope.launch {
-            val answer = geminiService.askDocumentQuestion("General Document Assistant", prompt)
-            onResult(answer)
+            when (val res = geminiService.askDocumentQuestionResult("General Document Assistant", prompt)) {
+                is AiResult.Success -> onResult(res.text)
+                is AiResult.Failure -> onResult("Error: ${res.message}")
+            }
         }
     }
 
@@ -786,14 +846,23 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             val bmp = loadBitmapForOcr(doc)
-            val extracted = if (bmp != null) {
-                geminiService.extractTextFromImage(bmp, ocrLanguage.value).also { bmp.recycle() }
-            } else {
-                "Unable to render image for OCR."
+            if (bmp == null) {
+                onResult("Unable to render image for OCR.")
+                return@launch
             }
-            dao.updateOcrResult(doc.id, extracted, doc.summary, doc.ocrSummary)
-            setActiveDocument(doc.copy(extractedText = extracted))
-            onResult(extracted)
+            when (val res = geminiService.extractTextResult(bmp, ocrLanguage.value)) {
+                is AiResult.Success -> {
+                    bmp.recycle()
+                    dao.updateOcrResult(doc.id, res.text, doc.summary, doc.ocrSummary)
+                    setActiveDocument(doc.copy(extractedText = res.text))
+                    onResult(res.text)
+                }
+                is AiResult.Failure -> {
+                    bmp.recycle()
+                    // C1 Fix: Error is reported to callback for display, NEVER saved to database
+                    onResult(res.message)
+                }
+            }
         }
     }
 
@@ -801,35 +870,60 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             processingState.value = ProcessingState(isProcessing = true, statusText = "Extracting OCR text...")
             val bmp = loadBitmapForOcr(doc)
-            val text = if (bmp != null) {
-                geminiService.extractTextFromImage(bmp, ocrLanguage.value).also { bmp.recycle() }
-            } else {
-                "No text could be extracted."
+            if (bmp == null) {
+                processingState.value = ProcessingState(isProcessing = false, errorMessage = "Could not load document image.")
+                return@launch
             }
-            val updated = doc.copy(extractedText = text, updatedAt = System.currentTimeMillis())
-            dao.updateDocument(updated)
-            setActiveDocument(updated)
-            processingState.value = ProcessingState(isProcessing = false, completedMessage = "OCR Text extracted successfully!")
+            when (val res = geminiService.extractTextResult(bmp, ocrLanguage.value)) {
+                is AiResult.Success -> {
+                    bmp.recycle()
+                    val updated = doc.copy(extractedText = res.text, updatedAt = System.currentTimeMillis())
+                    dao.updateDocument(updated)
+                    setActiveDocument(updated)
+                    processingState.value = ProcessingState(isProcessing = false, completedMessage = "OCR Text extracted successfully!")
+                }
+                is AiResult.Failure -> {
+                    bmp.recycle()
+                    // C1 Fix: Error is NEVER saved into doc.extractedText
+                    processingState.value = ProcessingState(isProcessing = false, errorMessage = res.message)
+                }
+            }
         }
     }
 
     fun runAiSummarizeDocument(doc: ScannedDocument) {
         viewModelScope.launch {
+            processingState.value = ProcessingState(isProcessing = true, statusText = "Generating summary...")
             val text = doc.extractedText ?: doc.title
-            val summary = geminiService.summarizeDocument(text)
-            val updated = doc.copy(summary = summary, ocrSummary = summary, updatedAt = System.currentTimeMillis())
-            dao.updateDocument(updated)
-            setActiveDocument(updated)
+            when (val res = geminiService.summarizeDocumentResult(text)) {
+                is AiResult.Success -> {
+                    val updated = doc.copy(summary = res.text, ocrSummary = res.text, updatedAt = System.currentTimeMillis())
+                    dao.updateDocument(updated)
+                    setActiveDocument(updated)
+                    processingState.value = ProcessingState(isProcessing = false, completedMessage = "Summary ready!")
+                }
+                is AiResult.Failure -> {
+                    processingState.value = ProcessingState(isProcessing = false, errorMessage = res.message)
+                }
+            }
         }
     }
 
     fun runAiTranslateDocument(doc: ScannedDocument, targetLang: String) {
         viewModelScope.launch {
+            processingState.value = ProcessingState(isProcessing = true, statusText = "Translating to $targetLang...")
             val text = doc.extractedText ?: doc.title
-            val translated = geminiService.translateDocument(text, targetLang)
-            val updated = doc.copy(translatedText = translated, updatedAt = System.currentTimeMillis())
-            dao.updateDocument(updated)
-            setActiveDocument(updated)
+            when (val res = geminiService.translateDocumentResult(text, targetLang)) {
+                is AiResult.Success -> {
+                    val updated = doc.copy(translatedText = res.text, updatedAt = System.currentTimeMillis())
+                    dao.updateDocument(updated)
+                    setActiveDocument(updated)
+                    processingState.value = ProcessingState(isProcessing = false, completedMessage = "Translation complete!")
+                }
+                is AiResult.Failure -> {
+                    processingState.value = ProcessingState(isProcessing = false, errorMessage = res.message)
+                }
+            }
         }
     }
 
@@ -999,6 +1093,10 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    // -------------------------------------------------------------------------
+    // H1 FIX: Safe save flow wrapped in try/catch to avoid hung isProcessing=true
+    // -------------------------------------------------------------------------
+
     fun saveScannedDocument(
         title: String,
         category: String,
@@ -1011,73 +1109,81 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     ) {
         viewModelScope.launch {
             processingState.value = ProcessingState(isProcessing = true, statusText = "Compiling PDF document...")
-            val bitmaps = capturedBitmaps.value
-            if (bitmaps.isEmpty()) {
-                processingState.value = ProcessingState(isProcessing = false, errorMessage = "No captured pages to save.")
-                return@launch
-            }
-
-            val app = getApplication<Application>()
-            val ocrTexts = if (includeOcr && geminiService.isConfigured()) {
-                bitmaps.take(5).map { bmp ->
-                    geminiService.extractTextFromImage(bmp, ocrLanguage.value)
+            try {
+                val bitmaps = capturedBitmaps.value
+                if (bitmaps.isEmpty()) {
+                    processingState.value = ProcessingState(isProcessing = false, errorMessage = "No captured pages to save.")
+                    return@launch
                 }
-            } else {
-                emptyList()
-            }
 
-            val pages = bitmaps.mapIndexed { idx, bmp ->
-                ScannedPageData(
-                    bitmap = bmp,
-                    ocrText = ocrTexts.getOrNull(idx),
-                    pageIndex = idx + 1,
-                    filterMode = filterMode
+                val app = getApplication<Application>()
+                val ocrTexts = if (includeOcr && geminiService.isConfigured()) {
+                    bitmaps.take(5).map { bmp ->
+                        val res = geminiService.extractTextResult(bmp, ocrLanguage.value)
+                        (res as? AiResult.Success)?.text
+                    }
+                } else {
+                    emptyList()
+                }
+
+                val pages = bitmaps.mapIndexed { idx, bmp ->
+                    ScannedPageData(
+                        bitmap = bmp,
+                        ocrText = ocrTexts.getOrNull(idx),
+                        pageIndex = idx + 1,
+                        filterMode = filterMode
+                    )
+                }
+
+                val generatedPdf = PdfEngine.createPdfWithOcr(app, pages, title, if (includeOcr) ocrMode else OcrPdfMode.NONE)
+                var finalPdf = generatedPdf
+                var isActuallyLocked = false
+
+                if (!password.isNullOrBlank()) {
+                    val encRes = PdfToolsEngine.protect(
+                        context = app,
+                        input = generatedPdf,
+                        password = password,
+                        outputName = "${generatedPdf.nameWithoutExtension}_Locked"
+                    )
+                    if (encRes is PdfOpResult.Success && encRes.files.isNotEmpty()) {
+                        finalPdf = encRes.files.first()
+                        runCatching { generatedPdf.delete() }
+                        isActuallyLocked = true
+                    }
+                }
+
+                val combinedOcr = ocrTexts.filterNotNull().filter { it.isNotBlank() }.joinToString("\n\n").ifBlank { null }
+                val newDoc = ScannedDocument(
+                    title = finalPdf.name,
+                    filePath = finalPdf.absolutePath,
+                    fileType = "PDF",
+                    fileSizeBytes = finalPdf.length(),
+                    pageCount = bitmaps.size,
+                    category = category,
+                    extractedText = combinedOcr,
+                    isLocked = isActuallyLocked,
+                    password = null,
+                    createdAt = System.currentTimeMillis()
+                )
+
+                val id = dao.insertDocument(newDoc)
+                val savedDoc = newDoc.copy(id = id)
+                setActiveDocument(savedDoc)
+                clearCapturedBitmaps()
+
+                if (shareAfterSaving) {
+                    PdfEngine.sharePdf(app, finalPdf, savedDoc.title)
+                }
+
+                processingState.value = ProcessingState(isProcessing = false, completedMessage = "Document saved successfully!")
+                onSaved()
+            } catch (e: Exception) {
+                processingState.value = ProcessingState(
+                    isProcessing = false,
+                    errorMessage = e.message ?: "Failed to save document. Please try again."
                 )
             }
-
-            val generatedPdf = PdfEngine.createPdfWithOcr(app, pages, title, if (includeOcr) ocrMode else OcrPdfMode.NONE)
-            var finalPdf = generatedPdf
-            var isActuallyLocked = false
-
-            if (!password.isNullOrBlank()) {
-                val encRes = PdfToolsEngine.protect(
-                    context = app,
-                    input = generatedPdf,
-                    password = password,
-                    outputName = "${generatedPdf.nameWithoutExtension}_Locked"
-                )
-                if (encRes is PdfOpResult.Success && encRes.files.isNotEmpty()) {
-                    finalPdf = encRes.files.first()
-                    runCatching { generatedPdf.delete() }
-                    isActuallyLocked = true
-                }
-            }
-
-            val combinedOcr = ocrTexts.filter { it.isNotBlank() }.joinToString("\n\n").ifBlank { null }
-            val newDoc = ScannedDocument(
-                title = finalPdf.name,
-                filePath = finalPdf.absolutePath,
-                fileType = "PDF",
-                fileSizeBytes = finalPdf.length(),
-                pageCount = bitmaps.size,
-                category = category,
-                extractedText = combinedOcr,
-                isLocked = isActuallyLocked,
-                password = null,
-                createdAt = System.currentTimeMillis()
-            )
-
-            val id = dao.insertDocument(newDoc)
-            val savedDoc = newDoc.copy(id = id)
-            setActiveDocument(savedDoc)
-            clearCapturedBitmaps()
-
-            if (shareAfterSaving) {
-                PdfEngine.sharePdf(app, finalPdf, savedDoc.title)
-            }
-
-            processingState.value = ProcessingState(isProcessing = false, completedMessage = "Document saved successfully!")
-            onSaved()
         }
     }
 
@@ -1117,11 +1223,11 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                     )
                     val bitmap = PdfEngine.renderPdfPageToBitmap(context, inputFile, pageIdx)
                     if (bitmap != null) {
-                        val pageCsv = geminiService.extractTableDataFromImage(bitmap)
+                        val res = geminiService.extractTableDataResult(bitmap)
                         bitmap.recycle()
-                        if (pageCsv.isNotBlank()) {
+                        if (res is AiResult.Success && res.text.isNotBlank()) {
                             if (csvBuilder.isNotEmpty()) csvBuilder.append("\n\n")
-                            csvBuilder.append(pageCsv)
+                            csvBuilder.append(res.text)
                         }
                     }
                 }
@@ -1186,12 +1292,12 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                     )
                     val bitmap = PdfEngine.renderPdfPageToBitmap(context, inputFile, pageIdx)
                     if (bitmap != null) {
-                        val pageText = geminiService.extractTextFromImage(bitmap, ocrLanguage.value)
+                        val res = geminiService.extractTextResult(bitmap, ocrLanguage.value)
                         bitmap.recycle()
-                        if (pageText.isNotBlank()) {
+                        if (res is AiResult.Success && res.text.isNotBlank()) {
                             if (docTextBuilder.isNotEmpty()) docTextBuilder.append("\n\n")
                             docTextBuilder.append("--- PAGE ${pageIdx + 1} ---\n\n")
-                            docTextBuilder.append(pageText)
+                            docTextBuilder.append(res.text)
                         }
                     }
                 }
