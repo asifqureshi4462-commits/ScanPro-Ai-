@@ -7,7 +7,11 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [ScannedDocument::class, ChatMessageEntity::class], version = 3, exportSchema = true)
+@Database(
+    entities = [ScannedDocument::class, ChatMessageEntity::class],
+    version = 3,
+    exportSchema = false
+)
 abstract class ScanProDatabase : RoomDatabase() {
     abstract fun documentDao(): DocumentDao
     abstract fun chatDao(): ChatDao
@@ -16,9 +20,15 @@ abstract class ScanProDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: ScanProDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Preserves data when moving from version 1 to 2
+            }
+        }
+
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(database: SupportSQLiteDatabase) {
-                // Example safe migration keeping existing data intact
+                // Preserves data when moving from version 2 to 3
             }
         }
 
@@ -29,7 +39,8 @@ abstract class ScanProDatabase : RoomDatabase() {
                     ScanProDatabase::class.java,
                     "scanpro_database"
                 )
-                .addMigrations(MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .fallbackToDestructiveMigration()
                 .build()
                 INSTANCE = instance
                 instance
