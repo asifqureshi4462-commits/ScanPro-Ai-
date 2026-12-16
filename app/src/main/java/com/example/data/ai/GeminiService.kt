@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.util.Base64
-import com.example.BuildConfig
+import com.example.util.SecurityHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +17,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 
@@ -85,14 +86,27 @@ class GeminiService {
         .build()
 
     private var prefs: SharedPreferences? = null
+    private var securePrefs: SharedPreferences? = null
 
     private val _config = MutableStateFlow(AiConfig())
     val config: StateFlow<AiConfig> = _config.asStateFlow()
 
     fun init(context: Context) {
         if (prefs != null) return
-        val sp = context.applicationContext.getSharedPreferences("scanpro_ai_prefs", Context.MODE_PRIVATE)
+        val appContext = context.applicationContext
+        val sp = appContext.getSharedPreferences("scanpro_ai_prefs", Context.MODE_PRIVATE)
+        val secSp = SecurityHelper.getSecurePrefs(appContext)
         prefs = sp
+        securePrefs = secSp
+
+        // Migrate plain-text keys from legacy SharedPreferences to hardware-backed EncryptedSharedPreferences
+        AiProvider.values().forEach { p ->
+            val legacyKey = sp.getString("ai_key_${p.name}", "")?.trim().orEmpty()
+            if (legacyKey.isNotEmpty()) {
+                secSp.edit().putString("ai_key_${p.name}", legacyKey).apply()
+                sp.edit().remove("ai_key_${p.name}").apply()
+            }
+        }
 
         val savedProvider = runCatching {
             AiProvider.valueOf(sp.getString("ai_provider", AiProvider.OPENROUTER.name) ?: AiProvider.OPENROUTER.name)
@@ -100,7 +114,7 @@ class GeminiService {
 
         val savedModel = sp.getString("ai_model_${savedProvider.name}", savedProvider.defaultModel)
             ?.takeIf { it.isNotBlank() } ?: savedProvider.defaultModel
-        val savedKey = getSavedKeyForProvider(savedProvider, sp)
+        val savedKey = getSavedKeyForProvider(savedProvider)
 
         _config.value = AiConfig(
             provider = savedProvider,
@@ -110,8 +124,7 @@ class GeminiService {
     }
 
     fun getSavedKeyFor(provider: AiProvider): String {
-        val sp = prefs ?: return ""
-        return getSavedKeyForProvider(provider, sp)
+        return getSavedKeyForProvider(provider)
     }
 
     fun getSavedModelFor(provider: AiProvider): String {
@@ -120,24 +133,16 @@ class GeminiService {
             ?.takeIf { it.isNotBlank() } ?: provider.defaultModel
     }
 
-    private fun getSavedKeyForProvider(provider: AiProvider, sp: SharedPreferences): String {
-        val stored = sp.getString("ai_key_${provider.name}", "")?.trim().orEmpty()
-        if (stored.isNotEmpty()) return stored
+    private fun getSavedKeyForProvider(provider: AiProvider): String {
+        val secSp = securePrefs
+        val storedSecure = secSp?.getString("ai_key_${provider.name}", "")?.trim().orEmpty()
+        if (storedSecure.isNotEmpty()) return storedSecure
 
-        if (provider == AiProvider.GEMINI) {
-            return try {
-                val buildKey = BuildConfig.GEMINI_API_KEY
-                if (buildKey.isNotBlank() &&
-                    buildKey != "MY_GEMINI_API_KEY" &&
-                    !buildKey.startsWith("AIzaSyFakeKey")
-                ) {
-                    buildKey
-                } else {
-                    ""
-                }
-            } catch (_: Exception) {
-                ""
-            }
+        val legacy = prefs?.getString("ai_key_${provider.name}", "")?.trim().orEmpty()
+        if (legacy.isNotEmpty()) {
+            secSp?.edit()?.putString("ai_key_${provider.name}", legacy)?.apply()
+            prefs?.edit()?.remove("ai_key_${provider.name}")?.apply()
+            return legacy
         }
         return ""
     }
@@ -145,18 +150,21 @@ class GeminiService {
     fun saveSettings(provider: AiProvider, model: String, apiKey: String) {
         val cleanModel = model.trim().ifBlank { provider.defaultModel }
         val cleanKey = apiKey.trim()
+
         prefs?.edit()
             ?.putString("ai_provider", provider.name)
             ?.putString("ai_model_${provider.name}", cleanModel)
+            ?.remove("ai_key_${provider.name}")
+            ?.apply()
+
+        securePrefs?.edit()
             ?.putString("ai_key_${provider.name}", cleanKey)
             ?.apply()
 
         _config.value = AiConfig(
             provider = provider,
             model = cleanModel,
-            apiKey = cleanKey.ifEmpty {
-                prefs?.let { getSavedKeyForProvider(provider, it) }.orEmpty()
-            }
+            apiKey = cleanKey.ifEmpty { getSavedKeyForProvider(provider) }
         )
     }
 
@@ -167,20 +175,24 @@ class GeminiService {
         return "⚠️ $p API key set nahi hai.\n\nUpar ⚙️ AI Settings icon par tap karke apni OpenRouter, Gemini, ChatGPT ya Claude API key daalein."
     }
 
-    suspend fun extractTextFromImage(
+    // -------------------------------------------------------------------------
+    // TYPE-SAFE AI OPERATIONS (Return AiResult — Errors never get saved as data)
+    // -------------------------------------------------------------------------
+
+    suspend fun extractTextResult(
         bitmap: Bitmap,
         language: String = "English"
-    ): String {
-        if (!isConfigured()) return missingKeyMessage()
+    ): AiResult {
+        if (!isConfigured()) return AiResult.Failure(missingKeyMessage())
         val prompt =
             "Extract ALL visible text from this image exactly as it appears in $language, " +
                 "preserving line breaks and structure as closely as possible. " +
                 "Return ONLY the extracted text with no commentary, no markdown, and no extra formatting."
-        return generateContent(prompt, bitmap)
+        return generateContentResult(prompt, bitmap)
     }
 
-    suspend fun extractTableDataFromImage(bitmap: Bitmap): String = withContext(Dispatchers.IO) {
-        if (!isConfigured()) return@withContext "Error,Message\n1,\"${missingKeyMessage()}\""
+    suspend fun extractTableDataResult(bitmap: Bitmap): AiResult = withContext(Dispatchers.IO) {
+        if (!isConfigured()) return@withContext AiResult.Failure(missingKeyMessage())
 
         val prompt = """
             You are an expert document and spreadsheet parser.
@@ -193,14 +205,17 @@ class GeminiService {
             - Wrap fields containing commas inside double quotes.
         """.trimIndent()
 
-        generateContent(prompt, bitmap)
-            .replace("```csv", "")
-            .replace("```", "")
-            .trim()
+        when (val res = generateContentResult(prompt, bitmap)) {
+            is AiResult.Success -> {
+                val cleaned = res.text.replace("```csv", "").replace("```", "").trim()
+                AiResult.Success(cleaned)
+            }
+            is AiResult.Failure -> res
+        }
     }
 
-    suspend fun extractQuestionSetFromImage(bitmap: Bitmap): String = withContext(Dispatchers.IO) {
-        if (!isConfigured()) return@withContext missingKeyMessage()
+    suspend fun extractQuestionSetResult(bitmap: Bitmap): AiResult = withContext(Dispatchers.IO) {
+        if (!isConfigured()) return@withContext AiResult.Failure(missingKeyMessage())
 
         val prompt = """
             You are an expert academic tutor and exam parser.
@@ -209,14 +224,17 @@ class GeminiService {
             Do not include introductory commentary. Return only the structured question set.
         """.trimIndent()
 
-        generateContent(prompt, bitmap)
-            .replace("```markdown", "")
-            .replace("```", "")
-            .trim()
+        when (val res = generateContentResult(prompt, bitmap)) {
+            is AiResult.Success -> {
+                val cleaned = res.text.replace("```markdown", "").replace("```", "").trim()
+                AiResult.Success(cleaned)
+            }
+            is AiResult.Failure -> res
+        }
     }
 
-    suspend fun summarizeDocument(text: String): String = withContext(Dispatchers.IO) {
-        if (!isConfigured()) return@withContext missingKeyMessage()
+    suspend fun summarizeDocumentResult(text: String): AiResult = withContext(Dispatchers.IO) {
+        if (!isConfigured()) return@withContext AiResult.Failure(missingKeyMessage())
         val prompt = """
             Summarize the following document clearly and concisely.
             Keep the result readable, useful, and professional.
@@ -224,14 +242,14 @@ class GeminiService {
             Document:
             $text
         """.trimIndent()
-        generateContent(prompt, null)
+        generateContentResult(prompt, null)
     }
 
-    suspend fun askDocumentQuestion(
+    suspend fun askDocumentQuestionResult(
         context: String,
         question: String
-    ): String = withContext(Dispatchers.IO) {
-        if (!isConfigured()) return@withContext missingKeyMessage()
+    ): AiResult = withContext(Dispatchers.IO) {
+        if (!isConfigured()) return@withContext AiResult.Failure(missingKeyMessage())
         val prompt = if (context.isBlank() || context == "General Document Assistant") {
             question
         } else {
@@ -246,14 +264,14 @@ class GeminiService {
             $question
             """.trimIndent()
         }
-        generateContent(prompt, null)
+        generateContentResult(prompt, null)
     }
 
-    suspend fun translateDocument(
+    suspend fun translateDocumentResult(
         text: String,
         targetLang: String
-    ): String = withContext(Dispatchers.IO) {
-        if (!isConfigured()) return@withContext missingKeyMessage()
+    ): AiResult = withContext(Dispatchers.IO) {
+        if (!isConfigured()) return@withContext AiResult.Failure(missingKeyMessage())
         val prompt = """
             Translate the following text to $targetLang.
             Preserve the meaning and keep the result natural.
@@ -261,16 +279,16 @@ class GeminiService {
             Text:
             $text
         """.trimIndent()
-        generateContent(prompt, null)
+        generateContentResult(prompt, null)
     }
 
-    suspend fun generateContent(
+    suspend fun generateContentResult(
         prompt: String,
         bitmap: Bitmap? = null
-    ): String = withContext(Dispatchers.IO) {
+    ): AiResult = withContext(Dispatchers.IO) {
         val cfg = _config.value
         val key = cfg.apiKey.trim()
-        if (key.isEmpty()) return@withContext missingKeyMessage()
+        if (key.isEmpty()) return@withContext AiResult.Failure(missingKeyMessage())
 
         try {
             when (cfg.provider) {
@@ -306,10 +324,41 @@ class GeminiService {
                     bitmap = bitmap
                 )
             }
+        } catch (e: IOException) {
+            AiResult.Failure("Network error: Please check your internet connection.", -1)
         } catch (e: Exception) {
-            "Network/AI Error: ${e.message ?: "Unable to reach ${cfg.provider.displayName}"}"
+            AiResult.Failure(e.message ?: "Unable to reach ${cfg.provider.displayName}", -1)
         }
     }
+
+    // -------------------------------------------------------------------------
+    // COMPATIBILITY BRIDGES (Safe wrappers that never return raw error strings)
+    // -------------------------------------------------------------------------
+
+    suspend fun extractTextFromImage(bitmap: Bitmap, language: String = "English"): String =
+        extractTextResult(bitmap, language).getOrDefault("")
+
+    suspend fun extractTableDataFromImage(bitmap: Bitmap): String =
+        extractTableDataResult(bitmap).getOrDefault("")
+
+    suspend fun extractQuestionSetFromImage(bitmap: Bitmap): String =
+        extractQuestionSetResult(bitmap).getOrDefault("")
+
+    suspend fun summarizeDocument(text: String): String =
+        summarizeDocumentResult(text).getOrDefault("")
+
+    suspend fun askDocumentQuestion(context: String, question: String): String =
+        askDocumentQuestionResult(context, question).getOrDefault("Could not get an answer from AI.")
+
+    suspend fun translateDocument(text: String, targetLang: String): String =
+        translateDocumentResult(text, targetLang).getOrDefault("")
+
+    suspend fun generateContent(prompt: String, bitmap: Bitmap? = null): String =
+        generateContentResult(prompt, bitmap).getOrDefault("")
+
+    // -------------------------------------------------------------------------
+    // SECURE PROVIDER IMPLEMENTATIONS
+    // -------------------------------------------------------------------------
 
     private fun callOpenAiCompatible(
         endpoint: String,
@@ -318,7 +367,7 @@ class GeminiService {
         prompt: String,
         bitmap: Bitmap?,
         isOpenRouter: Boolean
-    ): String {
+    ): AiResult {
         val contentValue: Any = if (bitmap != null) {
             val b64 = bitmapToBase64(bitmap)
             JSONArray().apply {
@@ -359,12 +408,10 @@ class GeminiService {
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val baseErr = parseErrorMessage(raw, response.code)
-                if (isOpenRouter && bitmap != null &&
-                    (response.code == 400 || response.code == 404)
-                ) {
-                    return "$baseErr\n\nTip: Selected OpenRouter model may not support images. Try 'google/gemma-3-27b-it:free' or 'qwen/qwen2.5-vl-72b-instruct:free' in AI Settings."
-                }
-                return baseErr
+                val hint = if (isOpenRouter && bitmap != null && (response.code == 400 || response.code == 404)) {
+                    "\nTip: Selected OpenRouter model may not support images. Switch to 'google/gemma-3-27b-it:free' or 'qwen/qwen2.5-vl-72b-instruct:free'."
+                } else ""
+                return AiResult.Failure("$baseErr$hint", response.code)
             }
             val json = JSONObject(raw)
             val choices = json.optJSONArray("choices")
@@ -382,9 +429,9 @@ class GeminiService {
                     }.trim()
                     else -> msg?.optString("content", "")?.trim().orEmpty()
                 }
-                if (text.isNotEmpty()) return text
+                if (text.isNotEmpty()) return AiResult.Success(text)
             }
-            return "Empty response from AI provider."
+            return AiResult.Failure("Empty response received from AI provider.", response.code)
         }
     }
 
@@ -393,9 +440,10 @@ class GeminiService {
         model: String,
         prompt: String,
         bitmap: Bitmap?
-    ): String {
+    ): AiResult {
         val cleanModel = model.removePrefix("models/")
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent?key=$apiKey"
+        // C2 Security Fix: API key sent via header "x-goog-api-key" instead of URL query string
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
 
         val partsArray = JSONArray().apply {
             put(JSONObject().put("text", prompt))
@@ -419,13 +467,15 @@ class GeminiService {
 
         val request = Request.Builder()
             .url(url)
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Content-Type", "application/json")
             .post(jsonBody.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
         client.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                return parseErrorMessage(raw, response.code)
+                return AiResult.Failure(parseErrorMessage(raw, response.code), response.code)
             }
             val jsonResponse = JSONObject(raw)
             val candidates = jsonResponse.optJSONArray("candidates")
@@ -440,10 +490,10 @@ class GeminiService {
                         if (!txt.isNullOrBlank()) sb.append(txt).append("\n\n")
                     }
                     val result = sb.toString().trim()
-                    if (result.isNotEmpty()) return result
+                    if (result.isNotEmpty()) return AiResult.Success(result)
                 }
             }
-            return "Empty response from Gemini."
+            return AiResult.Failure("Empty response from Gemini.", response.code)
         }
     }
 
@@ -452,7 +502,7 @@ class GeminiService {
         model: String,
         prompt: String,
         bitmap: Bitmap?
-    ): String {
+    ): AiResult {
         val contentArr = JSONArray().apply {
             if (bitmap != null) {
                 put(
@@ -489,7 +539,7 @@ class GeminiService {
         client.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                return parseErrorMessage(raw, response.code)
+                return AiResult.Failure(parseErrorMessage(raw, response.code), response.code)
             }
             val json = JSONObject(raw)
             val content = json.optJSONArray("content")
@@ -502,9 +552,9 @@ class GeminiService {
                     }
                 }
                 val result = sb.toString().trim()
-                if (result.isNotEmpty()) return result
+                if (result.isNotEmpty()) return AiResult.Success(result)
             }
-            return "Empty response from Claude."
+            return AiResult.Failure("Empty response from Claude.", response.code)
         }
     }
 
@@ -514,7 +564,7 @@ class GeminiService {
             obj.optJSONObject("error")?.optString("message")
                 ?: obj.optString("message")
         }.getOrNull()
-        return "API Error ($code): ${msg?.takeIf { it.isNotBlank() } ?: "Please check your API key and selected model."}"
+        return "API Error ($code): ${msg?.takeIf { it.isNotBlank() } ?: "Please verify your API key and selected model."}"
     }
 
     private fun bitmapToBase64(bitmap: Bitmap): String {
