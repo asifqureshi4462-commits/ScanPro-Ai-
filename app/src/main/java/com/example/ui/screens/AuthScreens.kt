@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.app.Activity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -276,7 +278,7 @@ fun AuthScreen(
                             OutlinedTextField(
                                 value = password,
                                 onValueChange = { password = it },
-                                label = { Text("Password") },
+                                label = { Text("Password (min 6 characters)") },
                                 leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                                 visualTransformation = PasswordVisualTransformation(),
                                 singleLine = true,
@@ -395,17 +397,51 @@ fun AuthScreen(
                                         Text("Verify & Continue", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                     }
                                 }
-                                TextButton(
-                                    onClick = {
-                                        isOtpSent = false
-                                        otpCode = ""
-                                        errorMessage = null
-                                        infoMessage = null
-                                        authRepository.resetOtpState()
-                                    },
-                                    modifier = Modifier.align(Alignment.End)
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                // M8 Fix: Responsive row with working Resend Code + Change Number
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Change phone number", color = MaterialTheme.colorScheme.secondary)
+                                    TextButton(
+                                        enabled = !isLoading,
+                                        onClick = {
+                                            val activity = context as? Activity
+                                            if (activity != null) {
+                                                isLoading = true
+                                                errorMessage = null
+                                                authRepository.resendOtp(
+                                                    phone = phone,
+                                                    activity = activity,
+                                                    onCodeSent = {
+                                                        isLoading = false
+                                                        infoMessage = "New verification code resent to ${phone.trim()}."
+                                                    },
+                                                    onAutoVerified = { isLoading = false; onAuthSuccess() },
+                                                    onError = { err -> isLoading = false; errorMessage = err }
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Resend Code", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                    }
+
+                                    TextButton(
+                                        onClick = {
+                                            isOtpSent = false
+                                            otpCode = ""
+                                            errorMessage = null
+                                            infoMessage = null
+                                            authRepository.resetOtpState()
+                                        }
+                                    ) {
+                                        Text("Change phone number", color = MaterialTheme.colorScheme.secondary)
+                                    }
                                 }
                             }
                         }
