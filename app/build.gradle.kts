@@ -110,6 +110,7 @@ dependencies {
     implementation("androidx.print:print:1.0.0")
     implementation(libs.mlkit.barcode.scanning)
     implementation(libs.androidx.security.crypto)
+    implementation(libs.androidx.biometric)
 
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.androidx.core)
