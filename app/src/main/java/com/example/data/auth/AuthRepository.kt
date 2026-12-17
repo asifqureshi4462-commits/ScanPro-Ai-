@@ -51,7 +51,7 @@ class AuthRepository {
 
     private fun getAuth(): FirebaseAuth? = try {
         FirebaseAuth.getInstance()
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         null
     }
 
@@ -122,16 +122,12 @@ class AuthRepository {
                 val profileUpdates = UserProfileChangeRequest.Builder()
                     .setDisplayName(cleanName)
                     .build()
+
+                // M8 Fix: Handle completion safely so user is never left hanging
                 user.updateProfile(profileUpdates)
                     .addOnCompleteListener {
-                        _currentUser.value = UserProfile(
-                            uid = user.uid,
-                            displayName = cleanName,
-                            email = user.email ?: cleanEmail,
-                            photoUrl = user.photoUrl?.toString(),
-                            authProvider = "email",
-                            isPremium = false
-                        )
+                        runCatching { user.sendEmailVerification() }
+                        publishUser(user, fallbackEmail = cleanEmail)
                         onSuccess()
                     }
             }
@@ -189,13 +185,13 @@ class AuthRepository {
             val user = authResult.user ?: return "Google sign-in failed: no user returned."
             publishUser(user)
             null
-        } catch (e: GetCredentialCancellationException) {
+        } catch (_: GetCredentialCancellationException) {
             "Google sign-in was cancelled."
         } catch (e: NoCredentialException) {
             "Google Sign-In unavailable: ${e.message ?: "Ensure SHA-1 is added, Google sign-in is enabled, and latest google-services.json is in app/."}"
         } catch (e: GetCredentialException) {
             e.message ?: "Google sign-in failed. Make sure SHA-1 & Google sign-in are enabled in Firebase Console."
-        } catch (e: GoogleIdTokenParsingException) {
+        } catch (_: GoogleIdTokenParsingException) {
             "Could not read the Google account token. Please try again."
         } catch (e: Exception) {
             e.message ?: "Google sign-in failed. Please try again."
@@ -241,9 +237,10 @@ class AuthRepository {
         addOnCanceledListener { cont.cancel() }
     }
 
+    // H5 Fix: Persistent Guest UID so documents are never orphaned on re-login
     fun loginAsGuest() {
         _currentUser.value = UserProfile(
-            uid = "guest_${System.currentTimeMillis()}",
+            uid = "guest_user_local",
             displayName = "Guest User",
             email = "guest@scanpro.ai",
             authProvider = "guest",
@@ -289,6 +286,50 @@ class AuthRepository {
             .setTimeout(60L, TimeUnit.SECONDS)
             .setActivity(activity)
             .setCallbacks(callbacks)
+            .build()
+        PhoneAuthProvider.verifyPhoneNumber(options)
+    }
+
+    // M8 Fix: Real resend OTP using saved ForceResendingToken
+    fun resendOtp(
+        phone: String,
+        activity: Activity,
+        onCodeSent: () -> Unit,
+        onAutoVerified: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val token = resendToken
+        if (token == null) {
+            sendOtp(phone, activity, onCodeSent, onAutoVerified, onError)
+            return
+        }
+        val auth = getAuth() ?: run {
+            onError(firebaseUnavailableMessage())
+            return
+        }
+        val cleanPhone = phone.trim().replace(" ", "")
+        val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
+            override fun onVerificationCompleted(credential: PhoneAuthCredential) {
+                signInWithPhoneCredential(credential, onAutoVerified, onError)
+            }
+
+            override fun onVerificationFailed(e: com.google.firebase.FirebaseException) {
+                onError(e.message ?: "Phone verification failed.")
+            }
+
+            override fun onCodeSent(verificationId: String, forceResendingToken: PhoneAuthProvider.ForceResendingToken) {
+                pendingVerificationId = verificationId
+                resendToken = forceResendingToken
+                onCodeSent()
+            }
+        }
+
+        val options = PhoneAuthOptions.newBuilder(auth)
+            .setPhoneNumber(cleanPhone)
+            .setTimeout(60L, TimeUnit.SECONDS)
+            .setActivity(activity)
+            .setCallbacks(callbacks)
+            .setForceResendingToken(token)
             .build()
         PhoneAuthProvider.verifyPhoneNumber(options)
     }
