@@ -7,7 +7,7 @@ import androidx.room.PrimaryKey
 /**
  * Entity representing a scanned document with full metadata,
  * including storage file path, scanning and modification timestamps,
- * and AI/OCR result summaries.
+ * AI/OCR summaries, and 30-day Recycle Bin (Trash) lifecycle support.
  */
 @Entity(
     tableName = "scanned_documents",
@@ -16,7 +16,8 @@ import androidx.room.PrimaryKey
         Index(value = ["createdAt"]),
         Index(value = ["scannedTimestamp"]),
         Index(value = ["category"]),
-        Index(value = ["isFavorite"])
+        Index(value = ["isFavorite"]),
+        Index(value = ["isDeleted"])
     ]
 )
 data class ScannedDocument(
@@ -41,7 +42,9 @@ data class ScannedDocument(
     val scannedTimestamp: Long = createdAt, // Hardware scanning event timestamp
     val tags: String = "",
     val isLocked: Boolean = false,
-    val password: String? = null
+    val password: String? = null,
+    val isDeleted: Boolean = false, // F4: Recycle Bin flag
+    val deletedAt: Long? = null // F4: Timestamp when moved to Trash
 )
 
 /**
@@ -61,5 +64,6 @@ data class DocumentMetadata(
     val isFavorite: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
-    val scannedTimestamp: Long
+    val scannedTimestamp: Long,
+    val isDeleted: Boolean = false
 )
