@@ -44,10 +44,13 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderDelete
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
@@ -56,6 +59,7 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Slideshow
@@ -65,6 +69,7 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,6 +80,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.ScrollableTabRow
@@ -251,8 +257,9 @@ fun FileManagerScreen(
     val appDocuments by viewModel.documents.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
     val driveFilesState by viewModel.driveFilesState.collectAsState()
+    val trashDocs by viewModel.trashDocuments.collectAsState()
 
-    var activeStorageTab by remember { mutableIntStateOf(0) } // 0: Internal, 1: SD Card, 2: Recent, 3: Downloads, 4: Favorites, 5: Google Drive
+    var activeStorageTab by remember { mutableIntStateOf(0) } // 0: Internal, 1: SD Card, 2: Recent, 3: Downloads, 4: Favorites, 5: Google Drive, 6: Trash
     var selectedFileTypeFilter by remember { mutableStateOf("All") }
     var sortOrder by remember { mutableStateOf("Date") }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -262,6 +269,10 @@ fun FileManagerScreen(
     var renameInputText by remember { mutableStateOf("") }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var folderNameInput by remember { mutableStateOf("") }
+
+    // F4: Trash Dialog States
+    var showEmptyTrashConfirm by remember { mutableStateOf(false) }
+    var docToDeleteForever by remember { mutableStateOf<ScannedDocument?>(null) }
 
     var hasStoragePerm by remember { mutableStateOf(hasDeviceStorageAccess(context)) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
@@ -496,6 +507,18 @@ fun FileManagerScreen(
         }
     }
 
+    // F4: Filtered Trash Documents
+    val filteredTrashDocs = remember(trashDocs, searchQuery, sortOrder) {
+        val base = trashDocs.filter { doc ->
+            searchQuery.isBlank() || doc.title.contains(searchQuery, ignoreCase = true)
+        }
+        when (sortOrder) {
+            "Name" -> base.sortedBy { it.title.lowercase(Locale.US) }
+            "Size" -> base.sortedByDescending { it.fileSizeBytes }
+            else -> base.sortedByDescending { it.deletedAt ?: it.updatedAt }
+        }
+    }
+
     if (documentToRename != null) {
         AlertDialog(
             onDismissRequest = { documentToRename = null },
@@ -599,11 +622,66 @@ fun FileManagerScreen(
         )
     }
 
+    // F4: Empty Trash Confirmation Dialog
+    if (showEmptyTrashConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEmptyTrashConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Empty Recycle Bin?", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error) },
+            text = {
+                Text("All documents in the Recycle Bin will be permanently deleted from your phone. This action cannot be undone.", fontSize = 13.sp)
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.emptyTrash()
+                        showEmptyTrashConfirm = false
+                        Toast.makeText(context, "Recycle Bin emptied", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Empty Trash", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyTrashConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // F4: Delete Forever Confirmation Dialog
+    docToDeleteForever?.let { targetDoc ->
+        AlertDialog(
+            onDismissRequest = { docToDeleteForever = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Delete Forever?", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error) },
+            text = {
+                Text("\"${targetDoc.title}\" will be permanently deleted from storage.", fontSize = 13.sp)
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.permanentlyDeleteDocument(targetDoc)
+                        docToDeleteForever = null
+                        Toast.makeText(context, "Permanently deleted", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete Forever", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { docToDeleteForever = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        // Storage Tabs Row (Added Tab 6: Trash / Recycle Bin!)
         ScrollableTabRow(
             selectedTabIndex = activeStorageTab,
             containerColor = MaterialTheme.colorScheme.surface,
@@ -616,7 +694,8 @@ fun FileManagerScreen(
                 "Recent" to Icons.Default.History,
                 "Downloads" to Icons.Default.Download,
                 "Favorites" to Icons.Default.Star,
-                "Google Drive" to Icons.Default.Cloud
+                "Google Drive" to Icons.Default.Cloud,
+                "Trash" to Icons.Default.DeleteSweep // F4 Feature
             )
             tabs.forEachIndexed { index, pair ->
                 Tab(
@@ -627,12 +706,18 @@ fun FileManagerScreen(
                     },
                     text = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(pair.second, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(
+                                pair.second,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = if (index == 6 && activeStorageTab == 6) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 pair.first,
                                 fontSize = 13.sp,
-                                fontWeight = if (activeStorageTab == index) FontWeight.Bold else FontWeight.Normal
+                                fontWeight = if (activeStorageTab == index) FontWeight.Bold else FontWeight.Normal,
+                                color = if (index == 6 && activeStorageTab == 6) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -640,7 +725,7 @@ fun FileManagerScreen(
             }
         }
 
-        // Full-Width Search + Clean Action Controls Row (No Squeezing on Mobile!)
+        // Full-Width Search + Action Controls Row
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -660,7 +745,7 @@ fun FileManagerScreen(
                     onValueChange = { viewModel.searchQuery.value = it },
                     placeholder = {
                         Text(
-                            "Search files...",
+                            text = if (activeStorageTab == 6) "Search Trash..." else "Search files...",
                             fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -685,88 +770,197 @@ fun FileManagerScreen(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable { showSortMenu = true }
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                    ) {
-                        Icon(Icons.Default.Sort, contentDescription = "Sort", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Sort: $sortOrder", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            if (activeStorageTab != 6) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable { showSortMenu = true }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Sort, contentDescription = "Sort", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sort: $sortOrder", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+
+                        DropdownMenu(
+                            expanded = showSortMenu,
+                            onDismissRequest = { showSortMenu = false }
+                        ) {
+                            listOf("Date", "Name", "Size", "Type").forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text("Sort by $option") },
+                                    onClick = {
+                                        sortOrder = option
+                                        showSortMenu = false
+                                    }
+                                )
+                            }
+                        }
                     }
 
-                    DropdownMenu(
-                        expanded = showSortMenu,
-                        onDismissRequest = { showSortMenu = false }
+                    IconButton(
+                        onClick = { viewModel.viewModeGrid.value = !isGridView },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
                     ) {
-                        listOf("Date", "Name", "Size", "Type").forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text("Sort by $option") },
-                                onClick = {
-                                    sortOrder = option
-                                    showSortMenu = false
-                                }
+                        Icon(
+                            imageVector = if (isGridView) Icons.Default.List else Icons.Default.GridView,
+                            contentDescription = "Toggle View",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { showCreateFolderDialog = true },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                    ) {
+                        Icon(
+                            Icons.Default.CreateNewFolder,
+                            contentDescription = "New Folder",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(fileTypesList) { type ->
+                        val isSelected = selectedFileTypeFilter == type
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { selectedFileTypeFilter = type },
+                            label = { Text(type, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        )
+                    }
+                }
+            } else {
+                // Header inside Trash Tab
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Recycle Bin (${trashDocs.size} items • auto-purged after 30 days)",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (trashDocs.isNotEmpty()) {
+                        TextButton(onClick = { showEmptyTrashConfirm = true }) {
+                            Icon(Icons.Default.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Empty Trash", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
+            }
+        }
 
-                IconButton(
-                    onClick = { viewModel.viewModeGrid.value = !isGridView },
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Icon(
-                        imageVector = if (isGridView) Icons.Default.List else Icons.Default.GridView,
-                        contentDescription = "Toggle View",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
+        // TAB 6: TRASH / RECYCLE BIN VIEW (F4 Feature)
+        if (activeStorageTab == 6) {
+            if (filteredTrashDocs.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), modifier = Modifier.size(64.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("Recycle Bin is empty", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Deleted documents are kept here for 30 days before being permanently erased.", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), fontSize = 12.sp)
+                    }
                 }
-
-                IconButton(
-                    onClick = { showCreateFolderDialog = true },
+            } else {
+                LazyColumn(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp),
+                    contentPadding = PaddingValues(bottom = 76.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        Icons.Default.CreateNewFolder,
-                        contentDescription = "New Folder",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    items(filteredTrashDocs, key = { it.id }) { doc ->
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val iconPair = getIconAndColorForFileType(doc.fileType)
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(iconPair.second.copy(alpha = 0.15f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(iconPair.first, contentDescription = null, tint = iconPair.second, modifier = Modifier.size(22.dp))
+                                }
+
+                                Spacer(modifier = Modifier.width(10.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = doc.title,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val deletedDate = doc.deletedAt?.let {
+                                        SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(it))
+                                    } ?: "Recently"
+                                    Text(
+                                        text = "Deleted: $deletedDate • ${formatFileSize(doc.fileSizeBytes)}",
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                Row {
+                                    IconButton(
+                                        onClick = {
+                                            viewModel.restoreDocument(doc)
+                                            Toast.makeText(context, "Restored '${doc.title}' to Vault!", Toast.LENGTH_SHORT).show()
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.Restore, contentDescription = "Restore", tint = MaterialTheme.colorScheme.primary)
+                                    }
+
+                                    IconButton(
+                                        onClick = { docToDeleteForever = doc }
+                                    ) {
+                                        Icon(Icons.Default.DeleteForever, contentDescription = "Delete Forever", tint = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(fileTypesList) { type ->
-                    val isSelected = selectedFileTypeFilter == type
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { selectedFileTypeFilter = type },
-                        label = { Text(type, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    )
-                }
-            }
+            return
         }
 
         // Batch Action Bar
@@ -791,13 +985,10 @@ fun FileManagerScreen(
                     IconButton(
                         onClick = {
                             val selectedDocs = activeLocalDocs.filter { it.id in selectedForMulti }
-                            val roomDocs = selectedDocs.filter { it.id > 0L }
-                            val diskDocs = selectedDocs.filter { it.id < 0L }
-                            if (roomDocs.isNotEmpty()) viewModel.deleteMultipleDocuments(roomDocs)
-                            diskDocs.forEach { d -> runCatching { File(d.filePath).delete() } }
+                            viewModel.deleteMultipleDocuments(selectedDocs)
                             selectedForMulti = emptySet()
                             refreshTrigger++
-                            Toast.makeText(context, "Deleted selected files", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Moved to Recycle Bin", Toast.LENGTH_SHORT).show()
                         }
                     ) {
                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
@@ -1096,16 +1287,8 @@ fun FileManagerScreen(
                             renameInputText = doc.title
                         },
                         onDeleteClick = {
-                            if (doc.id > 0L) {
-                                viewModel.deleteDocument(doc)
-                            } else {
-                                val deleted = runCatching { File(doc.filePath).delete() }.getOrDefault(false)
-                                if (deleted) {
-                                    refreshTrigger++
-                                } else {
-                                    Toast.makeText(context, "Could not delete file from storage", Toast.LENGTH_SHORT).show()
-                                }
-                            }
+                            viewModel.deleteDocument(doc)
+                            Toast.makeText(context, "Moved to Recycle Bin", Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
@@ -1297,7 +1480,7 @@ fun FileManagerListItem(
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("Delete") },
+                        text = { Text("Move to Trash") },
                         leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                         onClick = {
                             showMenu = false
