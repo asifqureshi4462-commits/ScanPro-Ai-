@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -27,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -64,6 +67,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -90,6 +94,7 @@ import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.TextCodeEditorScreen
 import com.example.ui.screens.ToolsScreen
 import com.example.ui.screens.WordEditorScreen
+import com.example.util.BiometricHelper
 import kotlinx.coroutines.launch
 
 enum class AppDestination {
@@ -129,11 +134,24 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
     var exportPagesList by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var exportDocTitle by remember { mutableStateOf("ScanPro_Document") }
 
-    // Collage photo editor flow flag
     var isCollageEditing by remember { mutableStateOf(false) }
 
     val appLockEnabled by viewModel.appLockEnabled.collectAsState()
     var appLockPassed by remember { mutableStateOf(false) }
+
+    val activity = context as? Activity
+
+    // C3 Security Fix: Set FLAG_SECURE on window while lock screen is active
+    DisposableEffect(appLockEnabled, appLockPassed) {
+        if (appLockEnabled && !appLockPassed) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     LaunchedEffect(currentDestination) {
         if (currentDestination == AppDestination.MAIN_TABS && exportPagesList.isNotEmpty()) {
@@ -205,14 +223,14 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
                 },
                 isGoogleLoading = isOnboardingGoogleLoading,
                 onGoogleSignInClicked = {
-                    val activity = context as? Activity
-                    if (activity == null) {
+                    val act = context as? Activity
+                    if (act == null) {
                         Toast.makeText(context, "Unable to start Google Sign-In.", Toast.LENGTH_SHORT).show()
                         currentDestination = AppDestination.AUTH
                     } else {
                         isOnboardingGoogleLoading = true
                         scope.launch {
-                            val err = viewModel.authRepository.signInWithGoogle(activity)
+                            val err = viewModel.authRepository.signInWithGoogle(act)
                             isOnboardingGoogleLoading = false
                             if (err == null) {
                                 currentDestination = if (isSetupCompleted) {
@@ -673,8 +691,35 @@ private fun AppLockScreen(
     onUnlock: (String) -> Boolean,
     onUnlocked: () -> Unit
 ) {
+    val context = LocalContext.current
+    val fragmentActivity = context as? FragmentActivity
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf("Incorrect PIN, try again.") }
+
+    val hasBiometric = remember { BiometricHelper.isBiometricAvailable(context) }
+
+    fun triggerBiometric() {
+        if (fragmentActivity != null && hasBiometric) {
+            BiometricHelper.showBiometricPrompt(
+                activity = fragmentActivity,
+                title = "Unlock ScanPro AI",
+                subtitle = "Scan your fingerprint or face to open your vault",
+                negativeButtonText = "Use PIN",
+                onSuccess = { onUnlocked() },
+                onError = { err ->
+                    errorMessage = err
+                    error = true
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(hasBiometric) {
+        if (hasBiometric) {
+            triggerBiometric()
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -720,7 +765,7 @@ private fun AppLockScreen(
             )
             if (error) {
                 Spacer(modifier = Modifier.height(6.dp))
-                Text("Incorrect PIN, try again.", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                Text(errorMessage, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, textAlign = TextAlign.Center)
             }
             Spacer(modifier = Modifier.height(20.dp))
             Button(
@@ -728,6 +773,7 @@ private fun AppLockScreen(
                     if (onUnlock(pin)) {
                         onUnlocked()
                     } else {
+                        errorMessage = "Incorrect PIN, try again."
                         error = true
                     }
                 },
@@ -738,6 +784,31 @@ private fun AppLockScreen(
                 modifier = Modifier.fillMaxWidth(0.75f)
             ) {
                 Text("Unlock", fontWeight = FontWeight.Bold)
+            }
+
+            // F6 Feature: Dedicated Biometric Fingerprint sensor button
+            if (hasBiometric) {
+                Spacer(modifier = Modifier.height(18.dp))
+                IconButton(
+                    onClick = { triggerBiometric() },
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Fingerprint,
+                        contentDescription = "Unlock with Biometrics",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "Touch sensor to unlock",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
