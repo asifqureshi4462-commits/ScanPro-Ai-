@@ -458,7 +458,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     val themeMode = MutableStateFlow(
         try {
             ThemeMode.valueOf(prefs.getString("theme_mode", ThemeMode.SYSTEM.name) ?: ThemeMode.SYSTEM.name)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             ThemeMode.SYSTEM
         }
     )
@@ -560,7 +560,7 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
             syncStatusMessage.value = null
             val firestore = try {
                 com.google.firebase.firestore.FirebaseFirestore.getInstance()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 null
             }
             val user = currentUser.value
@@ -654,6 +654,16 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
     val storageUsedBytes: StateFlow<Long?> = dao.getTotalStorageUsageBytes()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
+    // -------------------------------------------------------------------------
+    // F4 FEATURE: Recycle Bin (Trash) Observables & Operations
+    // -------------------------------------------------------------------------
+
+    val trashDocuments: StateFlow<List<ScannedDocument>> = documentRepository.trashDocuments
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val trashCount: StateFlow<Int> = documentRepository.trashCount
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
     val activeDocument = MutableStateFlow<ScannedDocument?>(null)
     val capturedBitmaps = MutableStateFlow<List<Bitmap>>(emptyList())
     val selectedScanMode = MutableStateFlow("Document")
@@ -700,6 +710,10 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
+            // F4: Auto-purge documents in trash older than 30 days on app startup
+            val thirtyDaysAgo = System.currentTimeMillis() - (30L * 24 * 60 * 60 * 1000L)
+            documentRepository.purgeOldTrash(thirtyDaysAgo)
+
             val existingMsgs = chatDao.getAllChatMessages().first()
             if (existingMsgs.isEmpty()) {
                 val initialList = listOf(
@@ -757,15 +771,15 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    // F4 Feature: Safe Move to Trash instead of immediate unlinking
     fun deleteDocument(doc: ScannedDocument) {
         viewModelScope.launch {
-            try {
-                val file = File(doc.filePath)
-                if (file.exists()) file.delete()
-            } catch (e: Exception) {
-                e.printStackTrace()
+            if (doc.id > 0L) {
+                documentRepository.moveToTrash(doc.id)
+            } else {
+                runCatching { File(doc.filePath).delete() }
+                dao.deleteDocument(doc)
             }
-            dao.deleteDocument(doc)
             if (activeDocument.value?.id == doc.id) {
                 activeDocument.value = null
             }
@@ -774,18 +788,44 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteMultipleDocuments(docs: List<ScannedDocument>) {
         viewModelScope.launch {
-            docs.forEach { doc ->
-                try {
-                    val file = File(doc.filePath)
-                    if (file.exists()) file.delete()
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-                dao.deleteDocument(doc)
+            val roomIds = docs.filter { it.id > 0L }.map { it.id }
+            if (roomIds.isNotEmpty()) {
+                documentRepository.moveMultipleToTrash(roomIds)
+            }
+            val diskDocs = docs.filter { it.id <= 0L }
+            diskDocs.forEach { d ->
+                runCatching { File(d.filePath).delete() }
+                dao.deleteDocument(d)
             }
             if (activeDocument.value != null && docs.any { it.id == activeDocument.value!!.id }) {
                 activeDocument.value = null
             }
+        }
+    }
+
+    fun restoreDocument(doc: ScannedDocument) {
+        viewModelScope.launch {
+            documentRepository.restoreFromTrash(doc.id)
+        }
+    }
+
+    fun permanentlyDeleteDocument(doc: ScannedDocument) {
+        viewModelScope.launch {
+            runCatching { File(doc.filePath).delete() }
+            dao.deleteDocument(doc)
+            if (activeDocument.value?.id == doc.id) {
+                activeDocument.value = null
+            }
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            val trashList = documentRepository.trashDocuments.first()
+            trashList.forEach { doc ->
+                runCatching { File(doc.filePath).delete() }
+            }
+            documentRepository.emptyTrash()
         }
     }
 
@@ -859,7 +899,6 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                 }
                 is AiResult.Failure -> {
                     bmp.recycle()
-                    // C1 Fix: Error is reported to callback for display, NEVER saved to database
                     onResult(res.message)
                 }
             }
@@ -884,7 +923,6 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                 }
                 is AiResult.Failure -> {
                     bmp.recycle()
-                    // C1 Fix: Error is NEVER saved into doc.extractedText
                     processingState.value = ProcessingState(isProcessing = false, errorMessage = res.message)
                 }
             }
@@ -1092,10 +1130,6 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
             }
         }
     }
-
-    // -------------------------------------------------------------------------
-    // H1 FIX: Safe save flow wrapped in try/catch to avoid hung isProcessing=true
-    // -------------------------------------------------------------------------
 
     fun saveScannedDocument(
         title: String,
