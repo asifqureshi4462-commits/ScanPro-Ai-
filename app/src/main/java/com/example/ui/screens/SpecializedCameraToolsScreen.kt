@@ -445,7 +445,7 @@ fun CountCamToolScreen(
             .navigationBarsPadding()
     ) {
         ToolHeader(
-            title = "CountCam",
+            title = "Tap Counter",
             description = "Tap objects in photo to count and export PDF",
             icon = Icons.Default.CropFree,
             iconColor = Color(0xFFA855F7),
@@ -681,8 +681,8 @@ fun SmartEraserToolScreen(
             .navigationBarsPadding()
     ) {
         ToolHeader(
-            title = "Smart Eraser",
-            description = "Brush away stamps, stains, or unwanted marks",
+            title = "White Brush Eraser",
+            description = "Paint over stamps, stains, or unwanted marks with white",
             icon = Icons.Default.AutoAwesome,
             iconColor = Color(0xFF10B981),
             onBackClicked = onBackClicked

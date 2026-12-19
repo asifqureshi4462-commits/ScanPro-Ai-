@@ -335,7 +335,7 @@ fun ProfileScreen(
         AlertDialog(
             onDismissRequest = { showCloudModal = false },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Cloud Backup & Vault Sync", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
+            title = { Text("Cloud Sync (document list)", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
                     Row(
@@ -343,7 +343,7 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Auto Cloud Backup & Sync", color = MaterialTheme.colorScheme.onSurface)
+                        Text("Auto Sync (titles & sizes only)", color = MaterialTheme.colorScheme.onSurface)
                         Switch(
                             checked = cloudBackupEnabled,
                             onCheckedChange = { viewModel.setCloudBackupEnabled(it) },
@@ -879,7 +879,7 @@ fun ProfileScreen(
 
                 ProfileOptionRow(
                     icon = Icons.Default.CloudSync,
-                    title = "Cloud Backup & Vault Sync",
+                    title = "Cloud Sync (document list)",
                     subtitle = if (isSyncing) "Syncing..." else "Firebase cloud metadata sync",
                     color = MaterialTheme.colorScheme.secondary,
                     onClick = { showCloudModal = true }

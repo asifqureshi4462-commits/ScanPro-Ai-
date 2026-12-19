@@ -304,11 +304,11 @@ fun ScannerCameraScreen(
         "ID Cards",
         "Question Set",
         "Translate",
-        "Restore Photo",
+        "White Brush",
         "Book",
         "Whiteboard",
         "Scan Code",
-        "CountCam"
+        "Tap Counter"
     )
     var selectedRibbonMode by remember { mutableStateOf("Scan") }
 
@@ -506,12 +506,12 @@ fun ScannerCameraScreen(
                 onOpenToolDedicated?.invoke("id_photo_maker")
             }
 
-            "CountCam" -> {
+            "Tap Counter" -> {
                 viewModel.pendingToolBitmap.value = rawBitmap
                 onOpenToolDedicated?.invoke("count_cam")
             }
 
-            "Smart Erase", "Restore Photo" -> {
+            "Smart Erase", "White Brush" -> {
                 viewModel.pendingToolBitmap.value = rawBitmap
                 onOpenToolDedicated?.invoke("smart_eraser")
             }
@@ -1644,11 +1644,11 @@ fun ScannerCameraScreen(
                         "id_cards" -> selectedRibbonMode = "ID Cards"
                         "question_set" -> selectedRibbonMode = "Question Set"
                         "translate" -> selectedRibbonMode = "Translate"
-                        "restore_photo" -> selectedRibbonMode = "Restore Photo"
+                        "restore_photo" -> selectedRibbonMode = "White Brush"
                         "book" -> selectedRibbonMode = "Book"
                         "whiteboard" -> selectedRibbonMode = "Whiteboard"
                         "scan_code" -> selectedRibbonMode = "Scan Code"
-                        "count_cam" -> selectedRibbonMode = "CountCam"
+                        "count_cam" -> selectedRibbonMode = "Tap Counter"
                         else -> onOpenToolDedicated?.invoke(featureId)
                     }
                 }
@@ -1827,13 +1827,13 @@ fun AllFeaturesBottomSheet(
 
         AllFeaturesGridItem("question_set", "Question Set", Icons.Default.QuestionAnswer, Color(0xFFA855F7), "Enhance Images"),
         AllFeaturesGridItem("translate", "Translate", Icons.Default.Translate, Color(0xFF16C7B5), "Enhance Images"),
-        AllFeaturesGridItem("restore_photo", "Restore Photo", Icons.Default.Image, Color(0xFFF97316), "Enhance Images"),
+        AllFeaturesGridItem("restore_photo", "White Brush", Icons.Default.Image, Color(0xFFF97316), "Enhance Images"),
         AllFeaturesGridItem("book", "Book", Icons.Default.Book, Color(0xFF0EA5E9), "Enhance Images"),
 
         AllFeaturesGridItem("whiteboard", "Whiteboard", Icons.Default.Tv, Color(0xFF10B981), "Capture Screens"),
         AllFeaturesGridItem("scan_code", "Scan Code", Icons.Default.QrCodeScanner, Color(0xFF16C7B5), "Capture Screens"),
 
-        AllFeaturesGridItem("count_cam", "CountCam", Icons.Default.CenterFocusStrong, Color(0xFFA855F7), "More Tools"),
+        AllFeaturesGridItem("count_cam", "Tap Counter", Icons.Default.CenterFocusStrong, Color(0xFFA855F7), "More Tools"),
         AllFeaturesGridItem("ai_chat", "AI Chat", Icons.Default.AutoAwesome, Color(0xFFA855F7), "More Tools")
     )
 

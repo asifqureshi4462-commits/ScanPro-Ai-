@@ -168,15 +168,6 @@ fun SetupWizardScreen(
                 androidPermission = Manifest.permission.RECORD_AUDIO
             ),
             PermissionStep(
-                id = "location",
-                title = "Location Tagging",
-                subtitle = "Optional Geotagged Scans",
-                description = "Automatically tags scans with location metadata, allowing you to organize and search documents by scan location.",
-                privacyNote = "Location coordinates remain stored locally in document metadata.",
-                icon = Icons.Default.LocationOn,
-                androidPermission = Manifest.permission.ACCESS_FINE_LOCATION
-            ),
-            PermissionStep(
                 id = "manage_files",
                 title = "Full File System Storage",
                 subtitle = "Direct PDF Export to Downloads",
