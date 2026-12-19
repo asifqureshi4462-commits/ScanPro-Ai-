@@ -204,6 +204,25 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
         }
     }
 
+    // "Open with / Share to ScanPro": bahar se aayi files import karke khol do (lock pass hone ke baad)
+    val incomingUris by viewModel.incomingUris.collectAsState()
+    LaunchedEffect(incomingUris, currentDestination, appLockEnabled, appLockPassed) {
+        if (incomingUris.isNotEmpty() &&
+            currentDestination == AppDestination.MAIN_TABS &&
+            (!appLockEnabled || appLockPassed)
+        ) {
+            val uris = incomingUris
+            viewModel.clearIncomingUris()
+            val doc = viewModel.importExternalUris(uris)
+            if (doc != null) {
+                Toast.makeText(context, "Imported ${uris.size} file(s)", Toast.LENGTH_SHORT).show()
+                openDocumentDedicated(doc)
+            } else {
+                Toast.makeText(context, "Could not import the shared file(s).", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     when (currentDestination) {
         AppDestination.SPLASH -> {
             SplashScreen(

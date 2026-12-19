@@ -28,6 +28,11 @@ import com.example.util.PdfToolsEngine
 import com.example.util.ScannedPageData
 import com.example.util.SecurityHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -614,13 +619,61 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
         syncStatusMessage.value = null
     }
 
-    fun upgradeToPremiumDemo() {
-        // Subscription removed
+    // ---- "Open with / Share to ScanPro" (MainActivity yahan URIs bhejti hai) ----
+    val incomingUris = MutableStateFlow<List<android.net.Uri>>(emptyList())
+
+    fun postIncomingUris(uris: List<android.net.Uri>) {
+        if (uris.isNotEmpty()) incomingUris.value = uris
     }
 
-    val isOfflineMode = MutableStateFlow(false)
-    fun toggleOfflineMode() {
-        isOfflineMode.value = !isOfflineMode.value
+    fun clearIncomingUris() {
+        incomingUris.value = emptyList()
+    }
+
+    /** Bahar se aayi files ko app ke imported folder me copy karke Room me save karta hai. Aakhri document return karta hai. */
+    suspend fun importExternalUris(uris: List<android.net.Uri>): ScannedDocument? = withContext(Dispatchers.IO) {
+        val app = getApplication<Application>()
+        val dir = File(app.filesDir, "imported").apply { if (!exists()) mkdirs() }
+        var last: ScannedDocument? = null
+        uris.forEach { uri ->
+            runCatching {
+                var name: String? = null
+                app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) name = c.getString(0)
+                }
+                val mime = app.contentResolver.getType(uri).orEmpty()
+                var ext = (name ?: "").substringAfterLast('.', "").lowercase(Locale.US)
+                if (ext.isBlank()) {
+                    ext = when {
+                        mime.contains("pdf") -> "pdf"
+                        mime.contains("png") -> "png"
+                        mime.contains("webp") -> "webp"
+                        else -> "jpg"
+                    }
+                }
+                val base = (name ?: "Imported_${System.currentTimeMillis()}").substringBeforeLast('.')
+                    .replace(Regex("[^A-Za-z0-9 _.-]"), "_").ifBlank { "Imported" }
+                var dest = File(dir, "$base.$ext")
+                if (dest.exists()) dest = File(dir, "${base}_${System.currentTimeMillis()}.$ext")
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(dest).use { out -> input.copyTo(out) }
+                }
+                if (dest.exists() && dest.length() > 0L) {
+                    val doc = ScannedDocument(
+                        title = dest.name,
+                        filePath = dest.absolutePath,
+                        fileType = ext.uppercase(Locale.US),
+                        fileSizeBytes = dest.length(),
+                        pageCount = 1,
+                        category = "Imported",
+                        createdAt = System.currentTimeMillis()
+                    )
+                    val id = dao.insertDocument(doc)
+                    last = doc.copy(id = id)
+                }
+            }
+        }
+        last
     }
 
     val searchQuery = MutableStateFlow("")
@@ -1151,10 +1204,20 @@ class ScanProViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 val app = getApplication<Application>()
-                val ocrTexts = if (includeOcr && geminiService.isConfigured()) {
-                    bitmaps.take(5).map { bmp ->
-                        val res = geminiService.extractTextResult(bmp, ocrLanguage.value)
-                        (res as? AiResult.Success)?.text
+                val ocrTexts: List<String?> = if (includeOcr) {
+                    processingState.value = ProcessingState(
+                        isProcessing = true,
+                        statusText = "Reading text (OCR) from ${bitmaps.size} page(s)..."
+                    )
+                    val sem = Semaphore(3)
+                    coroutineScope {
+                        bitmaps.map { bmp ->
+                            async(Dispatchers.Default) {
+                                sem.withPermit {
+                                    (geminiService.extractTextResult(bmp, ocrLanguage.value) as? AiResult.Success)?.text
+                                }
+                            }
+                        }.awaitAll()
                     }
                 } else {
                     emptyList()
