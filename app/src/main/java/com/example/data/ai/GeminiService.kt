@@ -3,6 +3,10 @@ package com.example.data.ai
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
+import com.example.util.MlKitOcrHelper
 import android.util.Base64
 import com.example.util.SecurityHelper
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +90,7 @@ class GeminiService {
         .build()
 
     private var prefs: SharedPreferences? = null
+    private var appCtx: Context? = null
     private var securePrefs: SharedPreferences? = null
 
     private val _config = MutableStateFlow(AiConfig())
@@ -94,6 +99,7 @@ class GeminiService {
     fun init(context: Context) {
         if (prefs != null) return
         val appContext = context.applicationContext
+        appCtx = appContext
         val sp = appContext.getSharedPreferences("scanpro_ai_prefs", Context.MODE_PRIVATE)
         val secSp = SecurityHelper.getSecurePrefs(appContext)
         prefs = sp
@@ -183,6 +189,12 @@ class GeminiService {
         bitmap: Bitmap,
         language: String = "English"
     ): AiResult {
+        // 1) Pehle on-device (offline, free) OCR, agar ye language support hoti hai
+        if (MlKitOcrHelper.isOfflineSupported(language)) {
+            val offline = MlKitOcrHelper.recognize(bitmap, language).getOrNull()
+            if (!offline.isNullOrBlank()) return AiResult.Success(offline)
+        }
+        // 2) Warna (ya khali result par) cloud AI fallback
         if (!isConfigured()) return AiResult.Failure(missingKeyMessage())
         val prompt =
             "Extract ALL visible text from this image exactly as it appears in $language, " +
@@ -335,26 +347,39 @@ class GeminiService {
     // COMPATIBILITY BRIDGES (Safe wrappers that never return raw error strings)
     // -------------------------------------------------------------------------
 
+    /** Failure par user ko wajah Toast me dikhata hai (pehle purani screens par error chup chap kho jata tha). */
+    private fun notifyFailure(r: AiResult): AiResult {
+        if (r is AiResult.Failure) {
+            val c = appCtx
+            if (c != null) {
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(c, r.message.take(200), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        return r
+    }
+
     suspend fun extractTextFromImage(bitmap: Bitmap, language: String = "English"): String =
-        extractTextResult(bitmap, language).getOrDefault("")
+        notifyFailure(extractTextResult(bitmap, language)).getOrDefault("")
 
     suspend fun extractTableDataFromImage(bitmap: Bitmap): String =
-        extractTableDataResult(bitmap).getOrDefault("")
+        notifyFailure(extractTableDataResult(bitmap)).getOrDefault("")
 
     suspend fun extractQuestionSetFromImage(bitmap: Bitmap): String =
-        extractQuestionSetResult(bitmap).getOrDefault("")
+        notifyFailure(extractQuestionSetResult(bitmap)).getOrDefault("")
 
     suspend fun summarizeDocument(text: String): String =
-        summarizeDocumentResult(text).getOrDefault("")
+        notifyFailure(summarizeDocumentResult(text)).getOrDefault("")
 
     suspend fun askDocumentQuestion(context: String, question: String): String =
-        askDocumentQuestionResult(context, question).getOrDefault("Could not get an answer from AI.")
+        notifyFailure(askDocumentQuestionResult(context, question)).getOrDefault("Could not get an answer from AI.")
 
     suspend fun translateDocument(text: String, targetLang: String): String =
-        translateDocumentResult(text, targetLang).getOrDefault("")
+        notifyFailure(translateDocumentResult(text, targetLang)).getOrDefault("")
 
     suspend fun generateContent(prompt: String, bitmap: Bitmap? = null): String =
-        generateContentResult(prompt, bitmap).getOrDefault("")
+        notifyFailure(generateContentResult(prompt, bitmap)).getOrDefault("")
 
     // -------------------------------------------------------------------------
     // SECURE PROVIDER IMPLEMENTATIONS
