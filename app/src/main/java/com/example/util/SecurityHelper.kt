@@ -20,21 +20,30 @@ object SecurityHelper {
      * Provides hardware-backed AES-256 encrypted SharedPreferences for API keys and tokens.
      */
     fun getSecurePrefs(context: Context): SharedPreferences {
-        return try {
-            val masterKey = MasterKey.Builder(context.applicationContext)
+        val app = context.applicationContext
+        fun create(): SharedPreferences {
+            val masterKey = MasterKey.Builder(app)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build()
-
-            EncryptedSharedPreferences.create(
-                context.applicationContext,
+            return EncryptedSharedPreferences.create(
+                app,
                 SECURE_PREFS_NAME,
                 masterKey,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
+        }
+        return try {
+            create()
         } catch (_: Exception) {
-            // Fallback for devices with corrupted keystore or legacy emulators
-            context.applicationContext.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+            // Keystore/file corrupt: encrypted file reset karke dobara try karein (purani keys user ko dobara daalni hongi).
+            try {
+                app.deleteSharedPreferences(SECURE_PREFS_NAME)
+                create()
+            } catch (_: Exception) {
+                // Aakhri fallback: kuch devices/emulators par Keystore kaam nahi karta.
+                app.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+            }
         }
     }
 

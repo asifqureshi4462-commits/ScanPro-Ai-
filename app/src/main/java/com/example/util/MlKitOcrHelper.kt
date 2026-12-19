@@ -12,35 +12,39 @@ import kotlin.coroutines.resume
 
 object MlKitOcrHelper {
 
-    /**
-     * Runs 100% On-Device, Offline OCR using Google ML Kit.
-     * Automatically supports Latin scripts (English, Spanish, French, German, etc.)
-     * and Devanagari scripts (Hindi, Marathi, Sanskrit, Nepali).
-     */
-    suspend fun recognizeTextOffline(bitmap: Bitmap, languageName: String = "English"): String = withContext(Dispatchers.IO) {
-        val isDevanagari = languageName.equals("Hindi", ignoreCase = true) ||
-            languageName.equals("Sanskrit", ignoreCase = true) ||
-            languageName.equals("Marathi", ignoreCase = true)
+    private val devanagariLanguages = setOf("hindi", "marathi", "sanskrit", "nepali")
+    private val latinLanguages = setOf(
+        "english", "spanish", "french", "german", "italian", "portuguese", "dutch",
+        "indonesian", "turkish", "polish", "swedish", "romanian", "czech", "malay"
+    )
 
-        val recognizer = if (isDevanagari) {
-            TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
-        } else {
-            TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        }
-
-        val image = InputImage.fromBitmap(bitmap, 0)
-
-        suspendCancellableCoroutine { cont ->
-            recognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    val resultText = visionText.text.trim()
-                    if (cont.isActive) cont.resume(resultText)
-                }
-                .addOnFailureListener { e ->
-                    if (cont.isActive) {
-                        cont.resume("Offline OCR Error: ${e.message ?: "Could not recognize text"}")
-                    }
-                }
-        }
+    /** ML Kit offline OCR sirf Latin aur Devanagari scripts support karta hai (Urdu/Arabic nahi). */
+    fun isOfflineSupported(languageName: String): Boolean {
+        val l = languageName.trim().lowercase()
+        return l in devanagariLanguages || l in latinLanguages
     }
+
+    /** On-device OCR. Error par text nahi, Result.failure return hota hai (taake error document me save na ho). */
+    suspend fun recognize(bitmap: Bitmap, languageName: String = "English"): Result<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                val l = languageName.trim().lowercase()
+                val recognizer = if (l in devanagariLanguages) {
+                    TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
+                } else {
+                    TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                }
+                val image = InputImage.fromBitmap(bitmap, 0)
+                val text = suspendCancellableCoroutine<Result<String>> { cont ->
+                    recognizer.process(image)
+                        .addOnSuccessListener { vt -> if (cont.isActive) cont.resume(Result.success(vt.text.trim())) }
+                        .addOnFailureListener { e -> if (cont.isActive) cont.resume(Result.failure(e)) }
+                    cont.invokeOnCancellation { runCatching { recognizer.close() } }
+                }
+                runCatching { recognizer.close() }
+                text
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
 }
