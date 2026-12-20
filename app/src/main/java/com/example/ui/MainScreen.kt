@@ -550,6 +550,10 @@ fun MainScreen(viewModel: ScanProViewModel = viewModel()) {
                                 onLaunchCollageEditor = {
                                     isCollageEditing = true
                                     currentDestination = AppDestination.DOCUMENT_EDITOR
+                                },
+                                onOpenPdfEditor = { doc ->
+                                    viewModel.activeDocument.value = doc
+                                    currentDestination = AppDestination.PDF_EDITOR
                                 }
                             )
 
