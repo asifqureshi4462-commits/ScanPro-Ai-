@@ -1,6 +1,15 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -95,7 +104,8 @@ fun ToolsScreen(
     onNavigateToDocPreview: (ScannedDocument) -> Unit,
     onNavigateToCamera: () -> Unit,
     onNavigateToAiChat: () -> Unit = {},
-    onLaunchCollageEditor: () -> Unit = {}
+    onLaunchCollageEditor: () -> Unit = {},
+    onOpenPdfEditor: (ScannedDocument) -> Unit = {}
 ) {
     var activeToolId by remember(initialToolId) { mutableStateOf(initialToolId) }
 
@@ -202,6 +212,96 @@ fun ToolsScreen(
                 onNavigateToDocPreview = onNavigateToDocPreview
             )
 
+            "extract_pages" -> PdfExtractPagesScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "page_numbers" -> PdfPageNumbersScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "crop_pdf" -> PdfCropScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "repair_pdf" -> PdfRepairScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "pdf_to_ppt" -> PdfToPptScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "ppt_to_pdf" -> PptToPdfScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "html_to_pdf" -> HtmlToPdfScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "pdf_forms" -> PdfFormsScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "redact_pdf" -> PdfRedactScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "compare_pdf" -> PdfCompareScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "ocr_searchable" -> PdfOcrSearchableScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "ai_summarize" -> PdfSummarizeScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "translate_pdf" -> PdfTranslateScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "pdf_to_md" -> PdfToMarkdownScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onNavigateToDocPreview = onNavigateToDocPreview
+            )
+
+            "edit_pdf" -> PdfEditEntryScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onOpenEditor = onOpenPdfEditor
+            )
+
             "merge" -> PdfMergeScreen(
                 viewModel = viewModel,
                 onBackClicked = { activeToolId = null },
@@ -303,7 +403,7 @@ fun ToolsScreen(
         return
     }
 
-    val allTools = listOf(
+    val baseTools = listOf(
         DedicatedToolItem("text2pdf", "Text → PDF / Word", "MS Word rich editor, voice typing & PDF/DOCX", "UTILITIES", Icons.Default.TextFields, Color(0xFF7C3AED)),
         DedicatedToolItem("collage", "Doc Collage", "Combine 2–4 scans onto one A4 PDF page", "UTILITIES", Icons.Default.GridView, Color(0xFF06B6D4)),
         DedicatedToolItem("scan_code", "Scan Code", "Real QR & Barcode ML Kit scanner", "UTILITIES", Icons.Default.QrCodeScanner, Color(0xFF0D9488)),
@@ -339,14 +439,59 @@ fun ToolsScreen(
         DedicatedToolItem("pdf_to_jpg", "PDF → JPG", "Render pages as HD image files", "CONVERT", Icons.Default.Image, Color(0xFFEC4899)),
         DedicatedToolItem("img2pdf", "JPG → PDF", "Combine photos into single PDF", "CONVERT", Icons.Default.PictureAsPdf, Color(0xFF0EA5E9)),
         DedicatedToolItem("word_to_pdf", "Word → PDF", "Render DOCX / TXT into PDF", "CONVERT", Icons.Default.Description, Color(0xFF1D4ED8)),
-        DedicatedToolItem("excel_to_pdf", "Excel → PDF", "Export XLSX / CSV to PDF", "CONVERT", Icons.Default.TableChart, Color(0xFF059669))
+        DedicatedToolItem("excel_to_pdf", "Excel → PDF", "Export XLSX / CSV to PDF", "CONVERT", Icons.Default.TableChart, Color(0xFF059669)),
+
+        DedicatedToolItem("extract_pages", "Extract Pages", "Keep only the pages you pick", "PDF", Icons.Default.ContentCut, Color(0xFF0EA5E9)),
+        DedicatedToolItem("page_numbers", "Page Numbers", "Add numbers to every page", "PDF", Icons.Default.FormatListNumbered, Color(0xFF8B5CF6)),
+        DedicatedToolItem("crop_pdf", "Crop PDF", "Trim page margins", "PDF", Icons.Default.Crop, Color(0xFFA855F7)),
+        DedicatedToolItem("repair_pdf", "Repair PDF", "Recover a damaged PDF", "PDF", Icons.Default.Build, Color(0xFF84CC16)),
+        DedicatedToolItem("edit_pdf", "Edit PDF", "Draw, add text, highlight", "PDF", Icons.Default.Edit, Color(0xFFEC4899)),
+        DedicatedToolItem("pdf_forms", "PDF Forms", "Fill forms and checkboxes", "PDF", Icons.Default.Description, Color(0xFF6366F1)),
+        DedicatedToolItem("compare_pdf", "Compare PDF", "See what changed between two PDFs", "PDF", Icons.Default.Compare, Color(0xFF3B82F6)),
+        DedicatedToolItem("redact_pdf", "Redact PDF", "Permanently black out private text", "PDF", Icons.Default.VisibilityOff, Color(0xFF111827)),
+        DedicatedToolItem("pdf_to_ppt", "PDF → PowerPoint", "Every page becomes a slide", "PDF", Icons.Default.Slideshow, Color(0xFFF97316)),
+        DedicatedToolItem("ppt_to_pdf", "PowerPoint → PDF", "Convert .pptx slides to PDF", "PDF", Icons.Default.Slideshow, Color(0xFFEA580C)),
+        DedicatedToolItem("html_to_pdf", "HTML → PDF", "Web page, HTML or text to PDF", "PDF", Icons.Default.Code, Color(0xFFEAB308)),
+        DedicatedToolItem("pdf_to_md", "PDF → Markdown", "Headings and lists as .md file", "PDF", Icons.Default.Code, Color(0xFF14B8A6)),
+        DedicatedToolItem("ocr_searchable", "OCR PDF (Searchable)", "Make a scanned PDF searchable", "PDF", Icons.Default.AutoAwesome, Color(0xFF22C55E)),
+        DedicatedToolItem("ai_summarize", "AI Summarizer", "Key points of any PDF", "PDF", Icons.Default.AutoAwesome, Color(0xFF7C3AED)),
+        DedicatedToolItem("translate_pdf", "Translate PDF", "Translate a PDF to another language", "PDF", Icons.Default.Translate, Color(0xFF8B5CF6))
     )
 
+    // Tools are grouped by the kind of file they work with.
+    val categoryOverrides = mapOf(
+        "merge" to "PDF", "split" to "PDF", "extract_pages" to "PDF", "delete_pages" to "PDF",
+        "rearrange_pages" to "PDF", "rotate" to "PDF", "crop_pdf" to "PDF", "page_numbers" to "PDF",
+        "watermark" to "PDF", "sign" to "PDF", "compress" to "PDF", "repair_pdf" to "PDF",
+        "edit_pdf" to "PDF", "pdf_forms" to "PDF", "compare_pdf" to "PDF",
+        "protect" to "PDF SECURITY", "unlock" to "PDF SECURITY", "redact_pdf" to "PDF SECURITY",
+        "pdf_to_excel" to "EXCEL", "excel_to_pdf" to "EXCEL",
+        "pdf_to_word" to "WORD", "word_to_pdf" to "WORD", "text2pdf" to "WORD",
+        "pdf_to_ppt" to "POWERPOINT", "ppt_to_pdf" to "POWERPOINT",
+        "img2pdf" to "IMAGES", "pdf_to_jpg" to "IMAGES", "collage" to "IMAGES", "id_photo_maker" to "IMAGES",
+        "smart_eraser" to "IMAGES", "count_cam" to "IMAGES", "timestamp" to "IMAGES",
+        "html_to_pdf" to "WEB & TEXT", "pdf_to_md" to "WEB & TEXT",
+        "ocr_pdf" to "AI & OCR", "ocr_searchable" to "AI & OCR", "extract_text" to "AI & OCR",
+        "translate_text" to "AI & OCR", "question_set" to "AI & OCR", "ai_summarize" to "AI & OCR",
+        "translate_pdf" to "AI & OCR",
+        "scan_doc" to "SCAN", "slides" to "SCAN", "book" to "SCAN", "whiteboard" to "SCAN",
+        "id_cards" to "SCAN", "business_card" to "SCAN",
+        "scan_code" to "UTILITIES"
+    )
+    val allTools = baseTools.map { t ->
+        val c = categoryOverrides[t.id]
+        val renamed = if (t.id == "ocr_pdf") t.copy(title = "PDF → Text (OCR)", description = "Read text from scanned PDFs") else t
+        if (c != null) renamed.copy(category = c) else renamed
+    }
+    val categoryOrder = listOf("PDF", "PDF SECURITY", "EXCEL", "WORD", "POWERPOINT", "IMAGES", "WEB & TEXT", "AI & OCR", "SCAN", "UTILITIES")
+    var selectedCategory by remember { mutableStateOf<String?>(null) }
+
     var query by remember { mutableStateOf("") }
-    val visibleTools = remember(query) {
+    val visibleTools = run {
         val q = query.trim()
-        if (q.isEmpty()) allTools
-        else allTools.filter { it.title.contains(q, ignoreCase = true) || it.description.contains(q, ignoreCase = true) }
+        val byCategory = if (selectedCategory == null) allTools else allTools.filter { it.category == selectedCategory }
+        if (q.isEmpty()) byCategory
+        else byCategory.filter { it.title.contains(q, ignoreCase = true) || it.description.contains(q, ignoreCase = true) }
     }
     val groupedTools = visibleTools.groupBy { it.category }
 
@@ -376,7 +521,7 @@ fun ToolsScreen(
             onValueChange = { query = it },
             placeholder = {
                 Text(
-                    "Search tools (collage, card, word, excel, qr...)",
+                    "Search tools (merge, ocr, word, excel, ppt...)",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp,
                     maxLines = 1,
@@ -417,6 +562,26 @@ fun ToolsScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = selectedCategory == null,
+                onClick = { selectedCategory = null },
+                label = { Text("All", fontSize = 13.sp) }
+            )
+            categoryOrder.forEach { c ->
+                FilterChip(
+                    selected = selectedCategory == c,
+                    onClick = { selectedCategory = if (selectedCategory == c) null else c },
+                    label = { Text(c, fontSize = 13.sp) }
+                )
+            }
+        }
+
         if (visibleTools.isEmpty()) {
             Text(
                 text = "No tool found for \"$query\".",
@@ -426,7 +591,8 @@ fun ToolsScreen(
             )
         }
 
-        groupedTools.forEach { (category, toolsList) ->
+        categoryOrder.filter { groupedTools.containsKey(it) }.forEach { category ->
+            val toolsList = groupedTools[category] ?: emptyList()
             Text(
                 text = category,
                 fontSize = 13.sp,

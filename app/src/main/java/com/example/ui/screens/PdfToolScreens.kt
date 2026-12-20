@@ -113,6 +113,27 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.RectF
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.example.data.ai.AiResult
+import com.example.util.PdfExtraEngine
+import com.example.util.PdfFormFieldInfo
 
 // =====================================================================
 // STATE HOLDERS
@@ -417,7 +438,8 @@ private fun PdfSourceCard(
     vaultDocs: List<ScannedDocument>,
     onSourceChanged: (PdfSource?) -> Unit,
     notify: (String) -> Unit,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    title: String = "1. Choose your PDF"
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -449,7 +471,52 @@ private fun PdfSourceCard(
         }
     }
 
-    SectionCard("1. Choose your PDF") {
+    // Pictures (gallery / camera) are turned into a PDF first, so every PDF tool also works on photos.
+    suspend fun acceptImages(files: List<File>, label: String) {
+        val out = File(PdfToolsEngine.workDir(context), "img_${System.nanoTime()}.pdf")
+        val made = PdfExtraEngine.imagesToPdfFile(context, files, out)
+        if (made == null) notify("Could not read the picture.") else accept(made, label)
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                busy = true
+                val files = uris.mapNotNull { copyUriToWorkExt(context, it, "jpg")?.first }
+                if (files.isEmpty()) notify("Could not read the pictures.") else acceptImages(files, "Gallery pictures.pdf")
+                busy = false
+            }
+        }
+    }
+    var cameraFile by remember { mutableStateOf<File?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok: Boolean ->
+        val f = cameraFile
+        if (ok && f != null && f.exists() && f.length() > 0L) {
+            scope.launch {
+                busy = true
+                acceptImages(listOf(f), "Camera photo.pdf")
+                busy = false
+            }
+        }
+    }
+    fun launchCamera() {
+        val f = File(PdfToolsEngine.workDir(context), "cam_${System.nanoTime()}.jpg")
+        cameraFile = f
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+        cameraLauncher.launch(uri)
+    }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted: Boolean ->
+        if (granted) launchCamera() else notify("Camera permission is needed to take a photo.")
+    }
+    fun startCamera() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchCamera()
+        } else {
+            cameraPermission.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    SectionCard(title) {
         if (source != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
@@ -472,8 +539,10 @@ private fun PdfSourceCard(
                     onClick = { deviceLauncher.launch(arrayOf("application/pdf")) },
                     enabled = enabled && !busy,
                     modifier = Modifier.weight(1f).height(48.dp)
-                ) { Text("Phone", fontSize = 13.sp) }
+                ) { Text("Files / Drive", fontSize = 13.sp) }
             }
+            Spacer(Modifier.height(8.dp))
+            SourceExtraRow(enabled && !busy, { startCamera() }, { galleryLauncher.launch("image/*") })
         } else {
             Button(
                 onClick = { showVault = true },
@@ -494,8 +563,10 @@ private fun PdfSourceCard(
             ) {
                 Icon(Icons.Default.PhoneAndroid, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Browse phone storage")
+                Text("Files / Google Drive")
             }
+            Spacer(Modifier.height(8.dp))
+            SourceExtraRow(enabled && !busy, { startCamera() }, { galleryLauncher.launch("image/*") })
         }
         if (busy) {
             Spacer(Modifier.height(8.dp))
@@ -766,13 +837,13 @@ private fun PdfToolScaffold(
 }
 
 @Composable
-private fun NameField(value: String, onChange: (String) -> Unit, label: String = "Output file name") {
+private fun NameField(value: String, onChange: (String) -> Unit, label: String = "Output file name", ext: String = ".pdf") {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
         singleLine = true,
-        suffix = { Text(".pdf") },
+        suffix = { Text(ext) },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         modifier = Modifier.fillMaxWidth()
     )
@@ -1846,6 +1917,1381 @@ fun ToolUnavailableScreen(title: String, message: String, onBackClicked: () -> U
             Text(message, textAlign = TextAlign.Center, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(16.dp))
             Button(onClick = onBackClicked, modifier = Modifier.height(48.dp)) { Text("Back to tools") }
+        }
+    }
+}
+
+// =====================================================================
+// MORE TOOLS (iLovePDF set): extract, page numbers, crop, repair, redact,
+// compare, forms, OCR searchable PDF, PDF <-> PowerPoint, HTML -> PDF,
+// AI summarizer, translate PDF, PDF -> Markdown, edit PDF entry.
+// Every tool accepts files from Vault, phone storage, Google Drive,
+// gallery and camera (where a PDF is the input).
+// =====================================================================
+
+private val AI_LANGUAGES = listOf(
+    "English", "Hindi", "Urdu", "Arabic", "Spanish", "French",
+    "German", "Chinese", "Bengali", "Turkish", "Russian", "Indonesian"
+)
+
+private suspend fun copyUriToWorkExt(context: Context, uri: Uri, fallbackExt: String): Pair<File, String>? =
+    withContext(Dispatchers.IO) {
+        try {
+            var name = "file.$fallbackExt"
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx)?.let { name = it }
+                }
+            }
+            val ext = name.substringAfterLast('.', fallbackExt).lowercase().ifBlank { fallbackExt }
+            val file = File(PdfToolsEngine.workDir(context), "src_${System.nanoTime()}.$ext")
+            val input = context.contentResolver.openInputStream(uri) ?: return@withContext null
+            input.use { ins -> file.outputStream().use { ins.copyTo(it) } }
+            Pair(file, name)
+        } catch (e: Throwable) {
+            null
+        }
+    }
+
+@Composable
+private fun SourceExtraRow(enabled: Boolean, onCamera: () -> Unit, onGallery: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            onClick = onCamera,
+            enabled = enabled,
+            modifier = Modifier.weight(1f).height(48.dp)
+        ) {
+            Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Camera", fontSize = 13.sp)
+        }
+        OutlinedButton(
+            onClick = onGallery,
+            enabled = enabled,
+            modifier = Modifier.weight(1f).height(48.dp)
+        ) {
+            Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Gallery", fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun rememberVaultDocsByType(viewModel: ScanProViewModel, types: Set<String>): List<ScannedDocument> {
+    val all by viewModel.documentRepository.allDocuments.collectAsState(initial = emptyList())
+    return remember(all, types) {
+        all.filter { d -> types.contains(d.fileType.uppercase()) && File(d.filePath).exists() }
+    }
+}
+
+@Composable
+private fun TypedVaultDialog(
+    title: String,
+    docs: List<ScannedDocument>,
+    onPick: (ScannedDocument) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            if (docs.isEmpty()) {
+                Text("Nothing here yet. Use \"Files / Google Drive\" instead.", fontSize = 14.sp)
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
+                    items(docs, key = { it.id }) { doc ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clickable { onPick(doc) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(doc.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    PdfToolsEngine.formatSize(doc.fileSizeBytes),
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+/** File picker for inputs that are not a normal PDF (damaged PDF, PowerPoint, HTML ...). */
+@Composable
+private fun AnyFileCard(
+    title: String,
+    pickedName: String?,
+    mimeTypes: Array<String>,
+    fallbackExt: String,
+    vaultDocs: List<ScannedDocument>,
+    vaultTitle: String,
+    onPicked: (File, String) -> Unit,
+    notify: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var showVault by remember { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                busy = true
+                val copied = copyUriToWorkExt(context, uri, fallbackExt)
+                if (copied == null) notify("Could not read that file.") else onPicked(copied.first, copied.second)
+                busy = false
+            }
+        }
+    }
+    SectionCard(title) {
+        if (pickedName != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
+                Spacer(Modifier.width(12.dp))
+                Text(pickedName, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        Button(
+            onClick = { launcher.launch(mimeTypes) },
+            enabled = !busy,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().height(52.dp)
+        ) {
+            Icon(Icons.Default.PhoneAndroid, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(if (pickedName == null) "Files / Google Drive" else "Choose another file")
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = { showVault = true },
+            enabled = !busy,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) {
+            Icon(Icons.Default.Folder, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("From ScanPro Vault")
+        }
+        if (busy) {
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+    }
+    if (showVault) {
+        TypedVaultDialog(
+            title = vaultTitle,
+            docs = vaultDocs,
+            onPick = { doc ->
+                showVault = false
+                val f = File(doc.filePath)
+                if (f.exists()) onPicked(f, doc.title) else notify("That file is missing.")
+            },
+            onDismiss = { showVault = false }
+        )
+    }
+}
+
+private fun splitIntoChunks(text: String, maxLen: Int): List<String> {
+    val chunks = ArrayList<String>()
+    val cur = StringBuilder()
+    text.split("\n\n").forEach { para ->
+        if (cur.isNotEmpty() && cur.length + para.length + 2 > maxLen) {
+            chunks.add(cur.toString())
+            cur.setLength(0)
+        }
+        if (para.length > maxLen) {
+            para.chunked(maxLen).forEach { chunks.add(it) }
+        } else {
+            cur.append(para).append("\n\n")
+        }
+    }
+    if (cur.isNotBlank()) chunks.add(cur.toString())
+    return chunks
+}
+
+/** Text of a PDF; scanned PDFs are read with OCR (first 12 pages). */
+private suspend fun readPdfTextForAi(
+    context: Context,
+    viewModel: ScanProViewModel,
+    file: File,
+    maxChars: Int,
+    onProgress: (Float) -> Unit
+): String {
+    var text = try {
+        PdfExtraEngine.extractPlainText(context, file)
+    } catch (t: Throwable) {
+        ""
+    }
+    if (text.trim().length < 40) {
+        val sb = StringBuilder()
+        val probe = PdfToolsEngine.probe(file)
+        val pages = if (probe is PdfProbe.Ok) minOf(probe.pageCount, 12) else 0
+        for (i in 0 until pages) {
+            val bmp = withContext(Dispatchers.IO) { PdfExtraEngine.renderPageBitmap(file, i, 1600) } ?: continue
+            val r = viewModel.geminiService.extractTextResult(bmp, "English")
+            bmp.recycle()
+            if (r is AiResult.Success) sb.append(r.text).append("\n\n")
+            onProgress((i + 1f) / pages * 0.4f)
+        }
+        text = sb.toString()
+    }
+    return text.trim().take(maxChars)
+}
+
+// ---------------------------------------------------------------- Extract pages
+
+@Composable
+fun PdfExtractPagesScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var source by remember { mutableStateOf<PdfSource?>(null) }
+    val selected = remember { mutableStateListOf<Int>() }
+    val total = source?.pageCount ?: 0
+
+    PdfToolScaffold(
+        title = "Extract Pages",
+        description = "Tap the pages you want to keep as a new PDF",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFF0EA5E9),
+        runner = runner,
+        actionLabel = when {
+            source == null -> "Choose a PDF first"
+            selected.isEmpty() -> "Tap pages to extract"
+            else -> "Extract ${selected.size} page(s)"
+        },
+        actionEnabled = source != null && selected.isNotEmpty(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val s = source ?: return@action
+            val pages = selected.sorted()
+            runner.run("Extracting pages...") { progress ->
+                PdfToolsEngine.buildFromPages(context, s.file, listOf(pages), "${s.baseTitle}_extracted", progress)
+            }
+        },
+        ownScroll = true
+    ) { notify ->
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            item {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    PdfSourceCard(source, vaultDocs, { source = it; selected.clear() }, notify)
+                }
+            }
+            val s = source
+            if (s != null) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("${selected.size} of $total selected", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        OutlinedButton(onClick = { selected.clear() }, modifier = Modifier.height(40.dp)) { Text("Clear", fontSize = 12.sp) }
+                        OutlinedButton(onClick = { selected.clear(); selected.addAll(1..total) }, modifier = Modifier.height(40.dp)) { Text("All", fontSize = 12.sp) }
+                        OutlinedButton(onClick = { selected.clear(); selected.addAll((1..total).filter { it % 2 == 1 }) }, modifier = Modifier.height(40.dp)) { Text("Odd", fontSize = 12.sp) }
+                        OutlinedButton(onClick = { selected.clear(); selected.addAll((1..total).filter { it % 2 == 0 }) }, modifier = Modifier.height(40.dp)) { Text("Even", fontSize = 12.sp) }
+                    }
+                }
+                pageGridRows(
+                    total = total,
+                    file = s.file,
+                    isMarked = { it in selected },
+                    markColor = Color(0xFF0EA5E9),
+                    onToggle = { p -> if (p in selected) selected.remove(p) else selected.add(p) }
+                )
+                item { Spacer(Modifier.height(16.dp)) }
+            } else {
+                item { EmptyHint("Choose a PDF to see its pages.") }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Page numbers
+
+@Composable
+fun PdfPageNumbersScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var source by remember { mutableStateOf<PdfSource?>(null) }
+    var posIdx by remember { mutableStateOf(0) }
+    var fmtIdx by remember { mutableStateOf(0) }
+    var sizeIdx by remember { mutableStateOf(1) }
+    var startText by remember { mutableStateOf("1") }
+    var allPages by remember { mutableStateOf(true) }
+    var fromText by remember { mutableStateOf("1") }
+    var toText by remember { mutableStateOf("") }
+    var outName by remember(source) { mutableStateOf("${source?.baseTitle ?: "Document"}_numbered") }
+
+    val total = source?.pageCount ?: 1
+    val start = startText.toIntOrNull()?.coerceIn(0, 9999) ?: 1
+    val from = if (allPages) 1 else (fromText.toIntOrNull() ?: 1).coerceIn(1, total)
+    val to = if (allPages) total else (toText.toIntOrNull() ?: total).coerceIn(from, total)
+    val sample = when (fmtIdx) {
+        1 -> "Page $start"
+        2 -> "$start / $total"
+        3 -> "Page $start of $total"
+        else -> "$start"
+    }
+
+    PdfToolScaffold(
+        title = "Page Numbers",
+        description = "Add page numbers to every page",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFF8B5CF6),
+        runner = runner,
+        actionLabel = "Add page numbers",
+        actionEnabled = source != null && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val s = source ?: return@action
+            val fs = listOf(9f, 11f, 14f)[sizeIdx]
+            runner.run("Adding page numbers...") { progress ->
+                PdfExtraEngine.addPageNumbers(context, s.file, posIdx, fmtIdx, start, from, to, fs, outName, progress)
+            }
+        }
+    ) { notify ->
+        PdfSourceCard(source, vaultDocs, { source = it; toText = "" }, notify)
+        if (source != null) {
+            SectionCard("2. Position") {
+                ChipRow(listOf("Bottom center", "Bottom right", "Bottom left", "Top center", "Top right", "Top left"), posIdx) { posIdx = it }
+            }
+            SectionCard("3. Style") {
+                Text("Format", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ChipRow(listOf("1", "Page 1", "1 / N", "Page 1 of N"), fmtIdx) { fmtIdx = it }
+                Spacer(Modifier.height(8.dp))
+                Text("Size", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ChipRow(listOf("Small", "Medium", "Large"), sizeIdx) { sizeIdx = it }
+                Spacer(Modifier.height(8.dp))
+                Text("Preview: $sample", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            SectionCard("4. Pages") {
+                ChipRow(listOf("All pages", "Page range"), if (allPages) 0 else 1) { allPages = it == 0 }
+                if (!allPages) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = fromText,
+                            onValueChange = { fromText = it.filter { c -> c.isDigit() }.take(4) },
+                            label = { Text("From") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = toText,
+                            onValueChange = { toText = it.filter { c -> c.isDigit() }.take(4) },
+                            label = { Text("To (max $total)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = startText,
+                    onValueChange = { startText = it.filter { c -> c.isDigit() }.take(4) },
+                    label = { Text("First number") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            NameField(outName, { outName = it })
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Crop
+
+@Composable
+fun PdfCropScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var source by remember { mutableStateOf<PdfSource?>(null) }
+    var top by remember { mutableStateOf(0f) }
+    var bottom by remember { mutableStateOf(0f) }
+    var left by remember { mutableStateOf(0f) }
+    var right by remember { mutableStateOf(0f) }
+    var outName by remember(source) { mutableStateOf("${source?.baseTitle ?: "Document"}_cropped") }
+    val shade = Color.Black.copy(alpha = 0.55f)
+
+    PdfToolScaffold(
+        title = "Crop PDF",
+        description = "Trim the margins of every page",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFFA855F7),
+        runner = runner,
+        actionLabel = "Crop PDF",
+        actionEnabled = source != null && (top + bottom + left + right) > 0f && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val s = source ?: return@action
+            runner.run("Cropping pages...") { progress ->
+                PdfExtraEngine.cropMargins(context, s.file, top, bottom, left, right, outName, progress)
+            }
+        }
+    ) { notify ->
+        PdfSourceCard(source, vaultDocs, { source = it }, notify)
+        val s = source
+        if (s != null) {
+            SectionCard("2. Preview (dark area is removed)") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                ) {
+                    PdfPageThumb(s.file, 0, Modifier.fillMaxSize())
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(modifier = Modifier.fillMaxWidth().weight((top / 100f).coerceAtLeast(0.001f)).background(shade))
+                        Row(modifier = Modifier.fillMaxWidth().weight((1f - (top + bottom) / 100f).coerceAtLeast(0.05f))) {
+                            Box(modifier = Modifier.fillMaxHeight().weight((left / 100f).coerceAtLeast(0.001f)).background(shade))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .weight((1f - (left + right) / 100f).coerceAtLeast(0.05f))
+                                    .border(1.dp, Color(0xFFA855F7))
+                            )
+                            Box(modifier = Modifier.fillMaxHeight().weight((right / 100f).coerceAtLeast(0.001f)).background(shade))
+                        }
+                        Box(modifier = Modifier.fillMaxWidth().weight((bottom / 100f).coerceAtLeast(0.001f)).background(shade))
+                    }
+                }
+            }
+            SectionCard("3. Margins to remove") {
+                Text("Top: ${top.toInt()}%", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Slider(value = top, onValueChange = { top = it }, valueRange = 0f..40f)
+                Text("Bottom: ${bottom.toInt()}%", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Slider(value = bottom, onValueChange = { bottom = it }, valueRange = 0f..40f)
+                Text("Left: ${left.toInt()}%", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Slider(value = left, onValueChange = { left = it }, valueRange = 0f..40f)
+                Text("Right: ${right.toInt()}%", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Slider(value = right, onValueChange = { right = it }, valueRange = 0f..40f)
+            }
+            NameField(outName, { outName = it })
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Repair
+
+@Composable
+fun PdfRepairScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var file by remember { mutableStateOf<File?>(null) }
+    var fileName by remember { mutableStateOf<String?>(null) }
+    var outName by remember(fileName) { mutableStateOf("${(fileName ?: "Document").removeSuffix(".pdf").removeSuffix(".PDF")}_repaired") }
+
+    PdfToolScaffold(
+        title = "Repair PDF",
+        description = "Recover readable pages from a damaged PDF",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFF84CC16),
+        runner = runner,
+        actionLabel = "Repair PDF",
+        actionEnabled = file != null && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val f = file ?: return@action
+            runner.run("Repairing...") { progress ->
+                PdfExtraEngine.repair(context, f, outName, progress)
+            }
+        }
+    ) { notify ->
+        AnyFileCard(
+            title = "1. Choose the damaged PDF",
+            pickedName = fileName,
+            mimeTypes = arrayOf("application/pdf", "application/octet-stream"),
+            fallbackExt = "pdf",
+            vaultDocs = vaultDocs,
+            vaultTitle = "Choose a PDF",
+            onPicked = { f, n -> file = f; fileName = n },
+            notify = notify
+        )
+        if (file != null) NameField(outName, { outName = it })
+    }
+}
+
+// ---------------------------------------------------------------- PDF -> PowerPoint
+
+@Composable
+fun PdfToPptScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var source by remember { mutableStateOf<PdfSource?>(null) }
+    var outName by remember(source) { mutableStateOf(source?.baseTitle ?: "Presentation") }
+
+    PdfToolScaffold(
+        title = "PDF to PowerPoint",
+        description = "Turn every PDF page into a slide",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFFF97316),
+        runner = runner,
+        actionLabel = "Convert to PPTX",
+        actionEnabled = source != null && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val s = source ?: return@action
+            runner.run("Creating slides...") { progress ->
+                PdfExtraEngine.pdfToPptx(context, s.file, outName, progress)
+            }
+        }
+    ) { notify ->
+        PdfSourceCard(source, vaultDocs, { source = it }, notify)
+        if (source != null) {
+            SectionCard("About this conversion") {
+                Text(
+                    "Each page becomes one picture slide, so the layout stays exactly the same. Text inside the slides is not editable.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            NameField(outName, { outName = it }, ext = ".pptx")
+        }
+    }
+}
+
+// ---------------------------------------------------------------- PowerPoint -> PDF
+
+@Composable
+fun PptToPdfScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultDocsByType(viewModel, setOf("PPTX"))
+    var file by remember { mutableStateOf<File?>(null) }
+    var fileName by remember { mutableStateOf<String?>(null) }
+    var outName by remember(fileName) { mutableStateOf((fileName ?: "Presentation").substringBeforeLast('.')) }
+
+    PdfToolScaffold(
+        title = "PowerPoint to PDF",
+        description = "Convert .pptx slides to a PDF",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFFEA580C),
+        runner = runner,
+        actionLabel = "Convert to PDF",
+        actionEnabled = file != null && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val f = file ?: return@action
+            runner.run("Converting slides...") { progress ->
+                PdfExtraEngine.pptxToPdf(context, f, outName, progress)
+            }
+        }
+    ) { notify ->
+        AnyFileCard(
+            title = "1. Choose a PowerPoint file (.pptx)",
+            pickedName = fileName,
+            mimeTypes = arrayOf(
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "application/octet-stream"
+            ),
+            fallbackExt = "pptx",
+            vaultDocs = vaultDocs,
+            vaultTitle = "Choose a presentation",
+            onPicked = { f, n -> file = f; fileName = n },
+            notify = notify
+        )
+        if (file != null) {
+            SectionCard("About this conversion") {
+                Text(
+                    "Slide text and pictures are converted. Charts, SmartArt and animations are not included.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            NameField(outName, { outName = it })
+        }
+    }
+}
+
+// ---------------------------------------------------------------- HTML -> PDF
+
+@Composable
+fun HtmlToPdfScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    var mode by remember { mutableStateOf(0) }
+    var html by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var pickedFile by remember { mutableStateOf<File?>(null) }
+    var pickedName by remember { mutableStateOf<String?>(null) }
+    var outName by remember { mutableStateOf("Web_page") }
+    val vaultDocs = rememberVaultDocsByType(viewModel, setOf("HTML", "TXT"))
+
+    val ready = when (mode) {
+        0 -> html.isNotBlank()
+        1 -> url.isNotBlank()
+        else -> pickedFile != null
+    }
+
+    PdfToolScaffold(
+        title = "HTML to PDF",
+        description = "Turn a web page, HTML code or text into a PDF",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFFEAB308),
+        runner = runner,
+        actionLabel = "Convert to PDF",
+        actionEnabled = ready && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val currentMode = mode
+            val typed = html
+            val link = url.trim()
+            val file = pickedFile
+            runner.run("Preparing the page...") { progress ->
+                try {
+                    var source = when (currentMode) {
+                        0 -> typed
+                        1 -> PdfExtraEngine.fetchUrlText(if (link.startsWith("http", ignoreCase = true)) link else "https://$link")
+                        else -> withContext(Dispatchers.IO) { file?.readText(Charsets.UTF_8) ?: "" }
+                    }
+                    if (!source.contains("<")) {
+                        source = source.replace("&", "&amp;").replace("<", "&lt;").replace("\n", "<br>")
+                    }
+                    PdfExtraEngine.htmlToPdf(context, source, outName, progress)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    PdfOpResult.Failure("Could not load the page: ${t.message ?: "no internet?"}")
+                }
+            }
+        }
+    ) { notify ->
+        SectionCard("1. Source") {
+            ChipRow(listOf("Paste HTML / text", "Website link", "HTML file"), mode) { mode = it }
+        }
+        when (mode) {
+            0 -> SectionCard("2. HTML or text") {
+                OutlinedTextField(
+                    value = html,
+                    onValueChange = { html = it },
+                    label = { Text("Paste here") },
+                    minLines = 6,
+                    maxLines = 12,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            1 -> SectionCard("2. Website link") {
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it.trim() },
+                    label = { Text("https://example.com") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Simple pages work best. Pages that need JavaScript may look empty.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            else -> AnyFileCard(
+                title = "2. Choose an HTML or text file",
+                pickedName = pickedName,
+                mimeTypes = arrayOf("text/html", "text/plain", "application/xhtml+xml"),
+                fallbackExt = "html",
+                vaultDocs = vaultDocs,
+                vaultTitle = "Choose a file",
+                onPicked = { f, n -> pickedFile = f; pickedName = n },
+                notify = notify
+            )
+        }
+        NameField(outName, { outName = it })
+    }
+}
+
+// ---------------------------------------------------------------- Forms
+
+@Composable
+fun PdfFormsScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var source by remember { mutableStateOf<PdfSource?>(null) }
+    var fields by remember { mutableStateOf<List<PdfFormFieldInfo>?>(null) }
+    val values = remember { mutableStateMapOf<String, String>() }
+    var flatten by remember { mutableStateOf(false) }
+    var outName by remember(source) { mutableStateOf("${source?.baseTitle ?: "Form"}_filled") }
+
+    LaunchedEffect(source) {
+        values.clear()
+        fields = null
+        val s = source
+        if (s != null) {
+            val list = PdfExtraEngine.listFormFields(context, s.file)
+            list.forEach { values[it.name] = it.value }
+            fields = list
+        }
+    }
+
+    PdfToolScaffold(
+        title = "PDF Forms",
+        description = "Fill text boxes, checkboxes and lists",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFF6366F1),
+        runner = runner,
+        actionLabel = "Save filled form",
+        actionEnabled = source != null && !(fields ?: emptyList()).isEmpty() && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val s = source ?: return@action
+            val snapshot = values.toMap()
+            val lock = flatten
+            runner.run("Filling the form...") { _ ->
+                PdfExtraEngine.fillForm(context, s.file, snapshot, lock, outName)
+            }
+        }
+    ) { notify ->
+        PdfSourceCard(source, vaultDocs, { source = it }, notify)
+        val list = fields
+        if (source != null && list == null) {
+            SectionCard("Reading the form...") { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+        } else if (source != null && list != null && list.isEmpty()) {
+            EmptyHint("This PDF has no fillable form fields.")
+        } else if (list != null) {
+            SectionCard("2. Fill the fields (${list.size})") {
+                list.take(80).forEach { f ->
+                    Text(
+                        f.name.substringAfterLast('.'),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    when (f.kind) {
+                        "checkbox" -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(
+                                checked = values[f.name] == "true",
+                                onCheckedChange = { values[f.name] = if (it) "true" else "false" },
+                                enabled = !f.readOnly
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (values[f.name] == "true") "Checked" else "Not checked", fontSize = 13.sp)
+                        }
+                        "radio", "choice" -> {
+                            if (f.options.isEmpty()) {
+                                OutlinedTextField(
+                                    value = values[f.name] ?: "",
+                                    onValueChange = { values[f.name] = it },
+                                    enabled = !f.readOnly,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                ChipRow(f.options, f.options.indexOf(values[f.name] ?: "")) { i ->
+                                    if (!f.readOnly) values[f.name] = f.options[i]
+                                }
+                            }
+                        }
+                        else -> OutlinedTextField(
+                            value = values[f.name] ?: "",
+                            onValueChange = { values[f.name] = it },
+                            enabled = !f.readOnly,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                if (list.size > 80) {
+                    Text("Showing the first 80 fields.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            SectionCard("3. Options") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = flatten, onCheckedChange = { flatten = it })
+                    Spacer(Modifier.width(8.dp))
+                    Text("Lock fields after filling", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                }
+            }
+            NameField(outName, { outName = it })
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Redact
+
+@Composable
+fun PdfRedactScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var source by remember { mutableStateOf<PdfSource?>(null) }
+    var page by remember { mutableStateOf(0) }
+    val boxes = remember { mutableStateMapOf<Int, List<RectF>>() }
+    var outName by remember(source) { mutableStateOf("${source?.baseTitle ?: "Document"}_redacted") }
+    val s = source
+    val total = s?.pageCount ?: 0
+    val bmp by produceState<Bitmap?>(initialValue = null, s, page) {
+        value = null
+        value = if (s == null) null else withContext(Dispatchers.IO) { PdfExtraEngine.renderPageBitmap(s.file, page, 1100) }
+    }
+    val totalBoxes = boxes.values.sumOf { it.size }
+
+    PdfToolScaffold(
+        title = "Redact PDF",
+        description = "Permanently black out private text",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFF111827),
+        runner = runner,
+        actionLabel = if (totalBoxes == 0) "Draw boxes to hide text" else "Redact $totalBoxes box(es)",
+        actionEnabled = source != null && totalBoxes > 0 && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val src = source ?: return@action
+            val snapshot = boxes.toMap()
+            runner.run("Redacting...") { progress ->
+                PdfExtraEngine.redact(context, src.file, snapshot, outName, progress)
+            }
+        }
+    ) { notify ->
+        PdfSourceCard(source, vaultDocs, { source = it; page = 0; boxes.clear() }, notify)
+        if (s != null) {
+            SectionCard("2. Draw boxes over the text to hide") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = { if (page > 0) page-- },
+                        enabled = page > 0,
+                        modifier = Modifier.height(44.dp)
+                    ) { Text("Prev", fontSize = 13.sp) }
+                    Text(
+                        "Page ${page + 1} / $total",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = { if (page < total - 1) page++ },
+                        enabled = page < total - 1,
+                        modifier = Modifier.height(44.dp)
+                    ) { Text("Next", fontSize = 13.sp) }
+                }
+                Spacer(Modifier.height(8.dp))
+                val b = bmp
+                if (b == null) {
+                    Box(modifier = Modifier.fillMaxWidth().height(260.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else {
+                    var boxSize by remember(b) { mutableStateOf(IntSize.Zero) }
+                    var dragStart by remember(b) { mutableStateOf<Offset?>(null) }
+                    var dragNow by remember(b) { mutableStateOf<Offset?>(null) }
+                    val current = boxes[page] ?: emptyList()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(b.width.toFloat() / b.height.toFloat())
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                            .onSizeChanged { boxSize = it }
+                            .pointerInput(b, page) {
+                                detectDragGestures(
+                                    onDragStart = { o ->
+                                        dragStart = o
+                                        dragNow = o
+                                    },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        dragNow = change.position
+                                    },
+                                    onDragEnd = {
+                                        val a = dragStart
+                                        val c = dragNow
+                                        if (a != null && c != null && boxSize.width > 0 && boxSize.height > 0) {
+                                            val l = (minOf(a.x, c.x) / boxSize.width).coerceIn(0f, 1f)
+                                            val r = (maxOf(a.x, c.x) / boxSize.width).coerceIn(0f, 1f)
+                                            val t = (minOf(a.y, c.y) / boxSize.height).coerceIn(0f, 1f)
+                                            val bt = (maxOf(a.y, c.y) / boxSize.height).coerceIn(0f, 1f)
+                                            if (r - l > 0.01f && bt - t > 0.005f) {
+                                                boxes[page] = (boxes[page] ?: emptyList()) + RectF(l, t, r, bt)
+                                            }
+                                        }
+                                        dragStart = null
+                                        dragNow = null
+                                    },
+                                    onDragCancel = {
+                                        dragStart = null
+                                        dragNow = null
+                                    }
+                                )
+                            }
+                    ) {
+                        Image(
+                            bitmap = b.asImageBitmap(),
+                            contentDescription = "Page ${page + 1}",
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val w = this.size.width
+                            val h = this.size.height
+                            current.forEach { r ->
+                                drawRect(
+                                    color = Color.Black,
+                                    topLeft = Offset(r.left * w, r.top * h),
+                                    size = Size((r.right - r.left) * w, (r.bottom - r.top) * h)
+                                )
+                            }
+                            val a = dragStart
+                            val c = dragNow
+                            if (a != null && c != null) {
+                                drawRect(
+                                    color = Color.Red.copy(alpha = 0.4f),
+                                    topLeft = Offset(minOf(a.x, c.x), minOf(a.y, c.y)),
+                                    size = Size(kotlin.math.abs(c.x - a.x), kotlin.math.abs(c.y - a.y))
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { if (current.isNotEmpty()) boxes[page] = current.dropLast(1) },
+                            enabled = current.isNotEmpty(),
+                            modifier = Modifier.weight(1f).height(44.dp)
+                        ) { Text("Undo last box", fontSize = 13.sp) }
+                        OutlinedButton(
+                            onClick = { boxes.remove(page) },
+                            enabled = current.isNotEmpty(),
+                            modifier = Modifier.weight(1f).height(44.dp)
+                        ) { Text("Clear page", fontSize = 13.sp) }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Drag your finger over the text. To scroll, touch outside the page picture. Redacted pages become pictures, so the hidden text is gone for good.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            NameField(outName, { outName = it })
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Compare
+
+@Composable
+fun PdfCompareScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var first by remember { mutableStateOf<PdfSource?>(null) }
+    var second by remember { mutableStateOf<PdfSource?>(null) }
+    var outName by remember { mutableStateOf("Comparison") }
+
+    PdfToolScaffold(
+        title = "Compare PDF",
+        description = "See what changed between two PDFs",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFF3B82F6),
+        runner = runner,
+        actionLabel = "Compare",
+        actionEnabled = first != null && second != null && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val a = first ?: return@action
+            val b = second ?: return@action
+            runner.run("Comparing pages...") { progress ->
+                PdfExtraEngine.compare(context, a.file, b.file, a.pageCount, b.pageCount, outName, progress)
+            }
+        }
+    ) { notify ->
+        PdfSourceCard(first, vaultDocs, { first = it }, notify, title = "1. First PDF (original)")
+        PdfSourceCard(second, vaultDocs, { second = it }, notify, title = "2. Second PDF (new version)")
+        if (first != null && second != null) {
+            SectionCard("How to read the result") {
+                Text(
+                    "Red = only in the first PDF (removed). Green = only in the second PDF (added). Grey = unchanged.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            NameField(outName, { outName = it })
+        }
+    }
+}
+
+// ---------------------------------------------------------------- OCR (searchable PDF)
+
+@Composable
+fun PdfOcrSearchableScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var source by remember { mutableStateOf<PdfSource?>(null) }
+    var langIdx by remember { mutableStateOf(0) }
+    val langs = listOf("English", "Hindi", "Spanish", "French", "German")
+    var outName by remember(source) { mutableStateOf("${source?.baseTitle ?: "Document"}_searchable") }
+
+    PdfToolScaffold(
+        title = "OCR PDF",
+        description = "Make a scanned PDF searchable",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFF22C55E),
+        runner = runner,
+        actionLabel = "Make searchable",
+        actionEnabled = source != null && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val s = source ?: return@action
+            val lang = langs[langIdx]
+            runner.run("Reading text from pages...") { progress ->
+                PdfExtraEngine.searchablePdf(
+                    context = context,
+                    input = s.file,
+                    maxPages = 25,
+                    baseName = outName,
+                    ocr = { bmp ->
+                        val r = viewModel.geminiService.extractTextResult(bmp, lang)
+                        if (r is AiResult.Success) r.text else null
+                    },
+                    onProgress = progress
+                )
+            }
+        }
+    ) { notify ->
+        PdfSourceCard(source, vaultDocs, { source = it }, notify)
+        if (source != null) {
+            SectionCard("2. Language of the document") {
+                ChipRow(langs, langIdx) { langIdx = it }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Works offline for these languages. The first 25 pages are processed.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            NameField(outName, { outName = it })
+        }
+    }
+}
+
+// ---------------------------------------------------------------- AI summarizer
+
+@Composable
+fun PdfSummarizeScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var source by remember { mutableStateOf<PdfSource?>(null) }
+    var lengthIdx by remember { mutableStateOf(1) }
+    var langIdx by remember { mutableStateOf(0) }
+    var outName by remember(source) { mutableStateOf("${source?.baseTitle ?: "Document"}_summary") }
+
+    PdfToolScaffold(
+        title = "AI Summarizer",
+        description = "Get the key points of any PDF",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFF7C3AED),
+        runner = runner,
+        actionLabel = "Summarize",
+        actionEnabled = source != null && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val s = source ?: return@action
+            val len = listOf("short (5 to 6 lines)", "medium (about one page)", "detailed with key points")[lengthIdx]
+            val lang = AI_LANGUAGES[langIdx]
+            runner.run("Reading the PDF...") { progress ->
+                val text = readPdfTextForAi(context, viewModel, s.file, 24000, progress)
+                if (text.length < 20) {
+                    PdfOpResult.Failure("No readable text was found in this PDF.")
+                } else {
+                    progress(0.5f)
+                    val prompt = "Summarize the following document in $lang. Make the summary $len. " +
+                        "Use short headings or bullet points where useful. Output only the summary.\n\n$text"
+                    when (val r = viewModel.geminiService.generateContentResult(prompt)) {
+                        is AiResult.Failure -> PdfOpResult.Failure(r.message)
+                        is AiResult.Success -> PdfExtraEngine.textToPdf(
+                            context, "Summary: ${s.baseTitle}\n\n${r.text}", outName, 12f, progress
+                        )
+                    }
+                }
+            }
+        }
+    ) { notify ->
+        PdfSourceCard(source, vaultDocs, { source = it }, notify)
+        if (source != null) {
+            SectionCard("2. Summary length") {
+                ChipRow(listOf("Short", "Medium", "Detailed"), lengthIdx) { lengthIdx = it }
+            }
+            SectionCard("3. Summary language") {
+                ChipRow(AI_LANGUAGES, langIdx) { langIdx = it }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Uses your AI provider key from Settings. Only the text is sent.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            NameField(outName, { outName = it })
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Translate PDF
+
+@Composable
+fun PdfTranslateScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var source by remember { mutableStateOf<PdfSource?>(null) }
+    var langIdx by remember { mutableStateOf(1) }
+    var outName by remember(source) { mutableStateOf("${source?.baseTitle ?: "Document"}_translated") }
+
+    PdfToolScaffold(
+        title = "Translate PDF",
+        description = "Translate a PDF into another language",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFF8B5CF6),
+        runner = runner,
+        actionLabel = "Translate",
+        actionEnabled = source != null && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val s = source ?: return@action
+            val lang = AI_LANGUAGES[langIdx]
+            runner.run("Reading the PDF...") { progress ->
+                val text = readPdfTextForAi(context, viewModel, s.file, 30000, progress)
+                if (text.length < 20) {
+                    PdfOpResult.Failure("No readable text was found in this PDF.")
+                } else {
+                    val chunks = splitIntoChunks(text, 4500)
+                    val sb = StringBuilder()
+                    var error: String? = null
+                    for (i in chunks.indices) {
+                        val prompt = "Translate the following text into $lang. Keep paragraphs and line breaks. " +
+                            "Output only the translation.\n\n${chunks[i]}"
+                        when (val r = viewModel.geminiService.generateContentResult(prompt)) {
+                            is AiResult.Failure -> error = r.message
+                            is AiResult.Success -> sb.append(r.text.trim()).append("\n\n")
+                        }
+                        if (error != null) break
+                        progress(0.4f + 0.55f * (i + 1f) / chunks.size)
+                    }
+                    if (error != null) {
+                        PdfOpResult.Failure(error)
+                    } else {
+                        PdfExtraEngine.textToPdf(context, sb.toString().trim(), outName, 12f, progress)
+                    }
+                }
+            }
+        }
+    ) { notify ->
+        PdfSourceCard(source, vaultDocs, { source = it }, notify)
+        if (source != null) {
+            SectionCard("2. Translate to") {
+                ChipRow(AI_LANGUAGES, langIdx) { langIdx = it }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "The translated text is saved as a clean text PDF (the original page layout is not kept). Up to about 30,000 characters.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            NameField(outName, { outName = it })
+        }
+    }
+}
+
+// ---------------------------------------------------------------- PDF -> Markdown
+
+@Composable
+fun PdfToMarkdownScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onNavigateToDocPreview: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var source by remember { mutableStateOf<PdfSource?>(null) }
+    var outName by remember(source) { mutableStateOf(source?.baseTitle ?: "Document") }
+
+    PdfToolScaffold(
+        title = "PDF to Markdown",
+        description = "Headings, lists and text as a .md file",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFF14B8A6),
+        runner = runner,
+        actionLabel = "Convert to Markdown",
+        actionEnabled = source != null && outName.isNotBlank(),
+        onBack = onBackClicked,
+        onOpenDocument = onNavigateToDocPreview,
+        onAction = action@{
+            val s = source ?: return@action
+            runner.run("Converting...") { progress ->
+                var md = try {
+                    PdfExtraEngine.pdfToMarkdown(context, s.file)
+                } catch (t: Throwable) {
+                    ""
+                }
+                if (md.trim().length < 5) {
+                    val text = readPdfTextForAi(context, viewModel, s.file, 60000, progress)
+                    md = if (text.isBlank()) "" else text + "\n"
+                }
+                progress(0.9f)
+                if (md.isBlank()) {
+                    PdfOpResult.Failure("No readable text was found in this PDF.")
+                } else {
+                    val f = withContext(Dispatchers.IO) { PdfExtraEngine.saveTextFile(context, md, outName, "md") }
+                    PdfOpResult.Success(listOf(f), listOf(1), fileType = "TXT")
+                }
+            }
+        }
+    ) { notify ->
+        PdfSourceCard(source, vaultDocs, { source = it }, notify)
+        if (source != null) {
+            SectionCard("About this conversion") {
+                Text(
+                    "Big text becomes headings and bullet points become lists. Scanned PDFs are read with OCR first.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            NameField(outName, { outName = it }, ext = ".md")
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Edit PDF entry
+
+@Composable
+fun PdfEditEntryScreen(
+    viewModel: ScanProViewModel,
+    onBackClicked: () -> Unit,
+    onOpenEditor: (ScannedDocument) -> Unit
+) {
+    val context = LocalContext.current
+    val runner = rememberPdfToolRunner(viewModel)
+    val vaultDocs = rememberVaultPdfs(viewModel)
+    var source by remember { mutableStateOf<PdfSource?>(null) }
+    val st = runner.state
+
+    LaunchedEffect(st) {
+        if (st is ToolUiState.Done && st.docs.isNotEmpty()) {
+            val doc = st.docs[0]
+            runner.reset()
+            onOpenEditor(doc)
+        }
+    }
+
+    PdfToolScaffold(
+        title = "Edit PDF",
+        description = "Draw, add text, highlight and strike through",
+        icon = Icons.Default.PictureAsPdf,
+        color = Color(0xFFEC4899),
+        runner = runner,
+        actionLabel = "Open in editor",
+        actionEnabled = source != null,
+        onBack = onBackClicked,
+        onOpenDocument = onOpenEditor,
+        onAction = action@{
+            val s = source ?: return@action
+            runner.run("Opening the editor...") { _ ->
+                PdfToolsEngine.saveCopy(context, s.file, "${s.baseTitle}_edit")
+            }
+        }
+    ) { notify ->
+        PdfSourceCard(source, vaultDocs, { source = it }, notify)
+        if (source != null) {
+            SectionCard("About editing") {
+                Text(
+                    "A copy of your PDF opens in the editor. Your original file stays unchanged.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
