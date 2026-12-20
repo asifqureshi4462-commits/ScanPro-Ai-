@@ -13,6 +13,7 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.LruCache
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -599,6 +600,12 @@ object PdfToolsEngine {
         "pdf" -> "application/pdf"
         "png" -> "image/png"
         "jpg", "jpeg" -> "image/jpeg"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "csv" -> "text/csv"
+        "txt", "md" -> "text/plain"
+        "html", "htm" -> "text/html"
         else -> "application/octet-stream"
     }
 
@@ -635,7 +642,25 @@ object PdfToolsEngine {
      * Returns the number of files saved, or -1 if not supported on this Android version.
      */
     fun saveToDownloads(context: Context, files: List<File>): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return -1
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            // Android 9 and older: write straight into Downloads/ScanPro (needs the storage permission).
+            if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) return -1
+            var legacySaved = 0
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "ScanPro")
+            if (!dir.exists()) dir.mkdirs()
+            files.filter { it.exists() }.forEach { file ->
+                try {
+                    val dest = uniqueFile(dir, file.nameWithoutExtension, file.extension.ifBlank { "pdf" })
+                    file.copyTo(dest, overwrite = false)
+                    legacySaved++
+                } catch (e: Exception) {
+                    // skip this file
+                }
+            }
+            return legacySaved
+        }
         var saved = 0
         files.filter { it.exists() }.forEach { file ->
             try {
