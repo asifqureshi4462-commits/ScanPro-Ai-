@@ -25,3 +25,38 @@
 - Play Store ke liye: MANAGE_EXTERNAL_STORAGE hata kar File Manager ko SAF par shift karna, drive.readonly scope.
 - 588 hardcoded colors / 519 fontSize ka poora UI refactor, localization (strings.xml), TalkBack contentDescription.
 - Scan session ko files me rakhna (OOM), PdfEngine page size, userId per document, FTS search, Play Billing/AdMob.
+
+---
+# v2 - Naye PDF tools (iLovePDF set) - 19 Dec 2026
+
+## 15 naye tools (Tools tab me, file-type ke hisab se categories me)
+| Category | Naye tools |
+|---|---|
+| PDF | Extract Pages, Page Numbers, Crop PDF, Repair PDF, Edit PDF, PDF Forms, Compare PDF |
+| PDF SECURITY | Redact PDF (asli redaction: page picture ban jata hai, chhupa text hamesha ke liye hat jata hai) |
+| POWERPOINT | PDF -> PowerPoint (har page ek slide), PowerPoint -> PDF (.pptx) |
+| WEB & TEXT | HTML -> PDF (paste HTML/text, website link, ya HTML file), PDF -> Markdown |
+| AI & OCR | OCR PDF (Searchable), AI Summarizer, Translate PDF |
+
+## Categories
+Tools screen ab file-type ke hisab se groups me hai (PDF, PDF SECURITY, EXCEL, WORD, POWERPOINT, IMAGES, WEB & TEXT, AI & OCR, SCAN, UTILITIES) aur upar chips se filter hota hai. Purane tools ko kuch nahi hua, sirf unki category badli.
+
+## File chunne ke tareeqe (sab single-PDF tools me)
+- ScanPro Vault, Files / Google Drive (system picker me Drive, Downloads, WhatsApp wagera sab dikhte hain), Gallery (photo -> PDF), Camera (photo -> PDF).
+- Result card me "Save to phone" (Downloads/ScanPro), Share, Open. Android 9 aur purane par storage permission dene par save hota hai.
+
+## Mobile-friendly
+Sab nayi screens scroll hoti hain, buttons/chips horizontal scroll ya full-width hain, koi fixed width nahi.
+
+## Naye / badle hue files
+- NAYI: util/PdfExtraEngine.kt (sab naye tools ka engine)
+- BADLI: ui/screens/PdfToolScreens.kt (14 nayi screens + Camera/Gallery buttons), ui/screens/ToolsScreen.kt, ui/MainScreen.kt (Edit PDF ko editor se jorna), util/PdfToolsEngine.kt (naye file types ke mime, purane Android par save)
+
+## Honest limits
+- PDF -> PowerPoint: slides picture-based hain (text edit nahi hota).
+- PowerPoint -> PDF: text aur pictures convert hote hain; charts, SmartArt, animations nahi.
+- HTML -> PDF: simple pages; JavaScript wali sites khali dikh sakti hain.
+- OCR PDF: invisible text layer sirf English/Latin letters ke liye; baqi scripts picture ke roop me rehti hain.
+- Translate PDF: asal layout nahi rehta, saaf text PDF banti hai.
+- PDF -> PDF/A: shamil nahi (asli PDF/A compliance ke liye ICC profile aur font embedding chahiye, jo yahan reliably nahi ho sakta).
+- PDF Forms: sirf text, checkbox, radio aur dropdown fields.
