@@ -83,6 +83,10 @@ data class AiConfig(
 
 class GeminiService {
 
+    companion object {
+        const val MAX_GEMINI_KEYS = 5
+    }
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(45, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -179,6 +183,233 @@ class GeminiService {
     private fun missingKeyMessage(): String {
         val p = _config.value.provider.displayName
         return "⚠️ $p API key set nahi hai.\n\nUpar ⚙️ AI Settings icon par tap karke apni OpenRouter, Gemini, ChatGPT ya Claude API key daalein."
+    }
+
+    // -------------------------------------------------------------------------
+    // GEMINI KEY POOL: up to 5 keys. When one key's limit is over, the next key is used automatically.
+    // -------------------------------------------------------------------------
+
+    data class GeminiKeyStatus(val masked: String, val coolingDownMinutes: Int)
+
+    private val keyCooldownUntil = HashMap<String, Long>()
+
+    @Volatile
+    private var lastGoodKey: String? = null
+
+    /** Primary Gemini key (AI Settings) plus the extra keys saved from the YouTube Notes screen. */
+    fun getGeminiKeyPool(): List<String> {
+        val sec = securePrefs ?: return emptyList()
+        val primary = getSavedKeyForProvider(AiProvider.GEMINI)
+        val extra = sec.getString("gemini_key_pool", "").orEmpty().split("\n")
+        return (listOf(primary) + extra)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_GEMINI_KEYS)
+    }
+
+    /** Saves the whole pool. The first key also becomes the normal Gemini key used by all AI features. */
+    fun saveGeminiKeyPool(keys: List<String>) {
+        val clean = keys.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_GEMINI_KEYS)
+        securePrefs?.edit()
+            ?.putString("gemini_key_pool", clean.joinToString("\n"))
+            ?.putString("ai_key_GEMINI", clean.firstOrNull().orEmpty())
+            ?.apply()
+        val cfg = _config.value
+        if (cfg.provider == AiProvider.GEMINI) {
+            _config.value = cfg.copy(apiKey = clean.firstOrNull().orEmpty())
+        }
+        synchronized(keyCooldownUntil) { keyCooldownUntil.keys.retainAll(clean.toSet()) }
+    }
+
+    fun geminiKeyStatus(): List<GeminiKeyStatus> {
+        val now = System.currentTimeMillis()
+        return getGeminiKeyPool().map { k ->
+            val until = synchronized(keyCooldownUntil) { keyCooldownUntil[k] ?: 0L }
+            GeminiKeyStatus(maskKey(k), if (until > now) ((until - now) / 60000L + 1L).toInt() else 0)
+        }
+    }
+
+    private fun maskKey(k: String): String =
+        if (k.length <= 10) "\u2022\u2022\u2022\u2022" else k.take(6) + "\u2022\u2022\u2022\u2022" + k.takeLast(4)
+
+    private fun orderedGeminiKeys(): List<String> {
+        val pool = getGeminiKeyPool()
+        val now = System.currentTimeMillis()
+        val ready = ArrayList<String>()
+        val cooling = ArrayList<String>()
+        synchronized(keyCooldownUntil) {
+            pool.forEach { k -> if ((keyCooldownUntil[k] ?: 0L) <= now) ready.add(k) else cooling.add(k) }
+            cooling.sortBy { keyCooldownUntil[it] ?: 0L }
+        }
+        val good = lastGoodKey
+        val readyOrdered = if (good != null && ready.contains(good)) listOf(good) + ready.filter { it != good } else ready
+        return readyOrdered + cooling
+    }
+
+    private fun shouldSwitchKey(f: AiResult.Failure): Boolean {
+        val code = f.code ?: -1
+        val m = f.message.lowercase()
+        return code == 429 || code == 503 || code == 500 || code == 403 ||
+            m.contains("quota") || m.contains("resource_exhausted") || m.contains("rate limit") ||
+            m.contains("overloaded") || m.contains("api key not valid") || m.contains("api_key_invalid") ||
+            m.contains("permission_denied") || m.contains("expired")
+    }
+
+    private fun markKeyCooldown(key: String, f: AiResult.Failure) {
+        val m = f.message.lowercase()
+        val code = f.code ?: -1
+        val ms = when {
+            m.contains("api key not valid") || m.contains("api_key_invalid") ||
+                m.contains("api key expired") || m.contains("api key") && m.contains("invalid") -> 24L * 60L * 60L * 1000L
+            code == 403 || m.contains("permission_denied") || m.contains("expired") -> 5L * 60L * 1000L
+            m.contains("perday") || m.contains("per day") || m.contains("daily") -> 6L * 60L * 60L * 1000L
+            code == 503 || code == 500 || m.contains("overloaded") -> 30L * 1000L
+            else -> 90L * 1000L
+        }
+        synchronized(keyCooldownUntil) { keyCooldownUntil[key] = System.currentTimeMillis() + ms }
+    }
+
+    /**
+     * Runs [call] with the saved Gemini keys, one after another, until one works.
+     * [onKey] reports which key (1-based) is being tried out of how many.
+     */
+    private fun runWithGeminiKeys(
+        fallbackKey: String,
+        onKey: ((Int, Int) -> Unit)? = null,
+        call: (String) -> AiResult
+    ): AiResult {
+        var keys = orderedGeminiKeys()
+        if (keys.isEmpty() && fallbackKey.isNotBlank()) keys = listOf(fallbackKey)
+        if (keys.isEmpty()) return AiResult.Failure(missingKeyMessage())
+        var lastFailure: AiResult.Failure = AiResult.Failure("No Gemini key worked.")
+        for (i in keys.indices) {
+            val k = keys[i]
+            onKey?.invoke(i + 1, keys.size)
+            val r = try {
+                call(k)
+            } catch (e: IOException) {
+                return AiResult.Failure("Network error: Please check your internet connection.", -1)
+            }
+            when (r) {
+                is AiResult.Success -> {
+                    lastGoodKey = k
+                    return r
+                }
+                is AiResult.Failure -> {
+                    lastFailure = r
+                    if (!shouldSwitchKey(r)) return r
+                    markKeyCooldown(k, r)
+                }
+            }
+        }
+        return if (keys.size > 1) {
+            AiResult.Failure(
+                "Saari ${keys.size} Gemini keys ki limit khatam ho gayi ya key galat hai. " +
+                    "Thodi der baad try karein ya nayi key add karein.\n\nAakhri error: ${lastFailure.message}",
+                lastFailure.code
+            )
+        } else {
+            lastFailure
+        }
+    }
+
+    /**
+     * Sends a public YouTube link to Gemini (no download needed) and returns the written answer.
+     * Works with the Gemini key pool, whatever AI provider is selected in settings.
+     */
+    suspend fun generateYoutubeNotesResult(
+        youtubeUrl: String,
+        prompt: String,
+        startSec: Int? = null,
+        endSec: Int? = null,
+        onKey: (Int, Int) -> Unit = { _, _ -> }
+    ): AiResult = withContext(Dispatchers.IO) {
+        val models = listOf(getSavedModelFor(AiProvider.GEMINI), "gemini-2.5-flash", "gemini-flash-latest")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        try {
+            runWithGeminiKeys("", onKey) { key ->
+                var res: AiResult = AiResult.Failure("No Gemini model is available.")
+                for (m in models) {
+                    res = callGeminiYoutube(key, m, youtubeUrl, prompt, startSec, endSec)
+                    val f = res as? AiResult.Failure ?: break
+                    val notFound = f.code == 404 ||
+                        f.message.contains("not found", ignoreCase = true) ||
+                        f.message.contains("not supported", ignoreCase = true)
+                    if (!notFound) break
+                }
+                res
+            }
+        } catch (e: Exception) {
+            AiResult.Failure(e.message ?: "Could not reach Gemini.", -1)
+        }
+    }
+
+    private val longClient: OkHttpClient by lazy {
+        client.newBuilder().readTimeout(6, TimeUnit.MINUTES).callTimeout(8, TimeUnit.MINUTES).build()
+    }
+
+    private fun callGeminiYoutube(
+        apiKey: String,
+        model: String,
+        youtubeUrl: String,
+        prompt: String,
+        startSec: Int?,
+        endSec: Int?
+    ): AiResult {
+        val cleanModel = model.removePrefix("models/")
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
+        val videoPart = JSONObject().put("file_data", JSONObject().put("file_uri", youtubeUrl))
+        if (startSec != null || endSec != null) {
+            val meta = JSONObject()
+            if (startSec != null) meta.put("start_offset", "${startSec}s")
+            if (endSec != null) meta.put("end_offset", "${endSec}s")
+            videoPart.put("video_metadata", meta)
+        }
+        val parts = JSONArray().put(videoPart).put(JSONObject().put("text", prompt))
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            .put(
+                "generationConfig",
+                JSONObject().put("temperature", 0.4).put("maxOutputTokens", 16384)
+            )
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Content-Type", "application/json")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        longClient.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                return AiResult.Failure(parseErrorMessage(raw, response.code), response.code)
+            }
+            val json = JSONObject(raw)
+            val candidates = json.optJSONArray("candidates")
+            if (candidates != null && candidates.length() > 0) {
+                val partsOut = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                if (partsOut != null) {
+                    val sb = StringBuilder()
+                    for (j in 0 until partsOut.length()) {
+                        val txt = partsOut.optJSONObject(j)?.optString("text", "")
+                        if (!txt.isNullOrBlank()) sb.append(txt)
+                    }
+                    val result = sb.toString().trim()
+                    if (result.isNotEmpty()) return AiResult.Success(result)
+                }
+            }
+            val block = json.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+            if (block.isNotEmpty()) {
+                return AiResult.Failure("Gemini could not use this video ($block). Try another public video.", response.code)
+            }
+            return AiResult.Failure(
+                "Gemini returned no notes. The video may be private, age-restricted or too long. Try a public video or pick a shorter part.",
+                response.code
+            )
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -322,12 +553,14 @@ class GeminiService {
                     isOpenRouter = false
                 )
 
-                AiProvider.GEMINI -> callGemini(
-                    apiKey = key,
-                    model = cfg.model,
-                    prompt = prompt,
-                    bitmap = bitmap
-                )
+                AiProvider.GEMINI -> runWithGeminiKeys(key) { k ->
+                    callGemini(
+                        apiKey = k,
+                        model = cfg.model,
+                        prompt = prompt,
+                        bitmap = bitmap
+                    )
+                }
 
                 AiProvider.CLAUDE -> callClaude(
                     apiKey = key,
