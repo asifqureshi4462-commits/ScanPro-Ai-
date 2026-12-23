@@ -212,6 +212,12 @@ fun ToolsScreen(
                 onNavigateToDocPreview = onNavigateToDocPreview
             )
 
+            "youtube_notes" -> YoutubeNotesScreen(
+                viewModel = viewModel,
+                onBackClicked = { activeToolId = null },
+                onOpenDocument = onNavigateToDocPreview
+            )
+
             "extract_pages" -> PdfExtractPagesScreen(
                 viewModel = viewModel,
                 onBackClicked = { activeToolId = null },
@@ -441,6 +447,7 @@ fun ToolsScreen(
         DedicatedToolItem("word_to_pdf", "Word → PDF", "Render DOCX / TXT into PDF", "CONVERT", Icons.Default.Description, Color(0xFF1D4ED8)),
         DedicatedToolItem("excel_to_pdf", "Excel → PDF", "Export XLSX / CSV to PDF", "CONVERT", Icons.Default.TableChart, Color(0xFF059669)),
 
+        DedicatedToolItem("youtube_notes", "YouTube Notes", "Lecture link se notes: PDF, Word, PPT", "AI & OCR", Icons.Default.AutoAwesome, Color(0xFFFF0000)),
         DedicatedToolItem("extract_pages", "Extract Pages", "Keep only the pages you pick", "PDF", Icons.Default.ContentCut, Color(0xFF0EA5E9)),
         DedicatedToolItem("page_numbers", "Page Numbers", "Add numbers to every page", "PDF", Icons.Default.FormatListNumbered, Color(0xFF8B5CF6)),
         DedicatedToolItem("crop_pdf", "Crop PDF", "Trim page margins", "PDF", Icons.Default.Crop, Color(0xFFA855F7)),
@@ -473,7 +480,7 @@ fun ToolsScreen(
         "html_to_pdf" to "WEB & TEXT", "pdf_to_md" to "WEB & TEXT",
         "ocr_pdf" to "AI & OCR", "ocr_searchable" to "AI & OCR", "extract_text" to "AI & OCR",
         "translate_text" to "AI & OCR", "question_set" to "AI & OCR", "ai_summarize" to "AI & OCR",
-        "translate_pdf" to "AI & OCR",
+        "translate_pdf" to "AI & OCR", "youtube_notes" to "AI & OCR",
         "scan_doc" to "SCAN", "slides" to "SCAN", "book" to "SCAN", "whiteboard" to "SCAN",
         "id_cards" to "SCAN", "business_card" to "SCAN",
         "scan_code" to "UTILITIES"
