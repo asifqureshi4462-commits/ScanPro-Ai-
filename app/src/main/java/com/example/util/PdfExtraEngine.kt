@@ -907,11 +907,11 @@ object PdfExtraEngine {
         }
     }
 
-    private const val NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
-    private const val NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    private const val NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
-    private const val XML_HEAD = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-    private const val EMPTY_TREE =
+    internal const val NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    internal const val NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    internal const val NS_P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    internal const val XML_HEAD = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+    internal const val EMPTY_TREE =
         "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>" +
             "<p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/>" +
             "<a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>"
@@ -1008,7 +1008,7 @@ object PdfExtraEngine {
         }
     }
 
-    private fun themeXml(): String {
+    internal fun themeXml(): String {
         val fill = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
         val ln = { w: Int -> "<a:ln w=\"$w\">$fill</a:ln>" }
         val eff = "<a:effectStyle><a:effectLst/></a:effectStyle>"
