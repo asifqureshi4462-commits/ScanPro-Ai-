@@ -60,3 +60,22 @@ Sab nayi screens scroll hoti hain, buttons/chips horizontal scroll ya full-width
 - Translate PDF: asal layout nahi rehta, saaf text PDF banti hai.
 - PDF -> PDF/A: shamil nahi (asli PDF/A compliance ke liye ICC profile aur font embedding chahiye, jo yahan reliably nahi ho sakta).
 - PDF Forms: sirf text, checkbox, radio aur dropdown fields.
+
+---
+# v3 - YouTube Notes (19 Dec 2026)
+
+Naya tool: **AI & OCR > YouTube Notes**. YouTube lecture ka link paste karein, Gemini video dekh kar notes banata hai.
+
+- Cover page: channel ka naam (YouTube se), video ka title, topic, link, language, date.
+- Har page par "ScanPro AI" watermark; neeche left me app ka naam, beech me page number, right me "Asif Qureshi".
+- Download formats: PDF, Word (DOCX), PowerPoint (PPTX), Markdown, Text.
+- Style: text size slider (80% se 160%), font (Sans / Serif / Mono), heading color (6 colors), live preview.
+- Download to phone (Downloads/ScanPro), Drive / folder me save (system picker), Share, ScanPro Vault me add.
+- Languages: 17 (Hindi, Urdu, English, Arabic, Bengali, Marathi, Gujarati, Punjabi, Tamil, Telugu, Spanish, French, German, Turkish, Indonesian, Chinese, Russian). Urdu/Arabic right-to-left me.
+- Gemini API keys: 1 se 5. Ek ki limit khatam ho to app khud agli key use karti hai (ye rotation baqi sab Gemini features me bhi lagta hai).
+- Lambi lecture ke liye "Only a part of the video" (From / To time).
+- Pichhle notes history me save hote hain, dobara kholkar kisi bhi format me download kar sakte hain.
+
+## Naye / badle files (v3)
+- NAYI: util/NotesModel.kt, util/NotesPdfExporter.kt, util/NotesOfficeExporter.kt, util/NotesStore.kt, ui/YoutubeNotesViewModel.kt, ui/screens/YoutubeNotesScreen.kt
+- BADLI: data/ai/GeminiService.kt, ui/screens/ToolsScreen.kt, util/PdfExtraEngine.kt (sirf visibility)
