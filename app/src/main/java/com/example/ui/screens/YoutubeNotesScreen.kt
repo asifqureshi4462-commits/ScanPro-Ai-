@@ -29,16 +29,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -54,6 +58,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,18 +75,21 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.ai.AiProvider
 import com.example.data.local.ScannedDocument
 import com.example.ui.NotesPhase
+import com.example.ui.NotesSourceMode
 import com.example.ui.ScanProViewModel
 import com.example.ui.YoutubeNotesViewModel
 import com.example.util.NoteBlock
@@ -162,33 +170,44 @@ fun YoutubeNotesScreen(
 
     val phase by vm.phase.collectAsState()
     val doc by vm.current.collectAsState()
+    val pipelineInfo by vm.pipelineInfo.collectAsState()
     val style by vm.style.collectAsState()
     val keys by vm.keys.collectAsState()
+    val configuredProviders by vm.configuredProviders.collectAsState()
+    val pipeline by vm.pipeline.collectAsState()
     val history by vm.history.collectAsState()
 
     var url by remember { mutableStateOf("") }
     var langIdx by remember {
-        mutableStateOf(NOTE_LANGUAGES.indexOf(vm.savedString("language", "English")).coerceAtLeast(0))
+        mutableIntStateOf(NOTE_LANGUAGES.indexOf(vm.savedString("language", "English")).coerceAtLeast(0))
     }
-    var kind by remember { mutableStateOf(vm.savedInt("kind", 1)) }
+    var kind by remember { mutableIntStateOf(vm.savedInt("kind", 1)) }
     var quiz by remember { mutableStateOf(vm.savedBool("quiz", false)) }
     var partial by remember { mutableStateOf(false) }
     var sharp by remember { mutableStateOf(false) }
     var startText by remember { mutableStateOf("") }
     var endText by remember { mutableStateOf("") }
     var formatIdx by remember {
-        mutableStateOf(
+        mutableIntStateOf(
             NotesFormat.values().indexOfFirst { it.name == vm.savedString("format", NotesFormat.PDF.name) }.coerceAtLeast(0)
         )
     }
-    var showKeys by remember { mutableStateOf(keys.isEmpty()) }
-    var newKey by remember { mutableStateOf("") }
+
+    var showPipeline by remember { mutableStateOf(true) }
+    var showKeys by remember { mutableStateOf(configuredProviders.isEmpty()) }
+    var selectedKeyProvider by remember { mutableStateOf(AiProvider.GROQ) }
+    var providerKeyDraft by remember(selectedKeyProvider) { mutableStateOf(vm.getSavedKeyFor(selectedKeyProvider)) }
+    var providerModelDraft by remember(selectedKeyProvider) { mutableStateOf(vm.getSavedModelFor(selectedKeyProvider)) }
+    var revealKey by remember { mutableStateOf(false) }
+    var newGeminiKey by remember { mutableStateOf("") }
+
     var busy by remember { mutableStateOf(false) }
     var startDownload by remember { mutableStateOf(false) }
     var pendingFile by remember { mutableStateOf<File?>(null) }
 
     val format = NotesFormat.values()[formatIdx]
     val working = phase is NotesPhase.Working
+    val providers = AiProvider.values().toList()
 
     // ---------------------------------------------------------------- saving helpers
 
@@ -198,7 +217,7 @@ fun YoutubeNotesScreen(
             val file = vm.exportFile(format)
             val n = withContext(Dispatchers.IO) { PdfToolsEngine.saveToDownloads(context, listOf(file)) }
             if (n > 0) toast(context, "Phone me save ho gaya: Downloads/ScanPro/${file.name}")
-            else toast(context, "Save nahi ho saka. 'Share' ya 'Save to Drive / folder' try karein.")
+            else toast(context, "Save nahi ho saka. 'Share' ya 'Drive / folder' try karein.")
         } catch (e: Throwable) {
             toast(context, "File nahi ban saki: ${e.message ?: "unknown error"}")
         }
@@ -206,7 +225,8 @@ fun YoutubeNotesScreen(
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted: Boolean ->
-        if (granted) startDownload = true else toast(context, "Storage permission ke bina Android 9 par phone me save nahi ho sakta. 'Share' use karein.")
+        if (granted) startDownload = true
+        else toast(context, "Storage permission ke bina Android 9 par phone me save nahi ho sakta. 'Share' use karein.")
     }
 
     LaunchedEffect(startDownload) {
@@ -223,12 +243,14 @@ fun YoutubeNotesScreen(
                 busy = true
                 val ok = withContext(Dispatchers.IO) {
                     try {
-                        context.contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } } != null
-                    } catch (e: Throwable) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            f.inputStream().use { it.copyTo(out) }
+                        } != null
+                    } catch (_: Throwable) {
                         false
                     }
                 }
-                toast(context, if (ok) "Save ho gaya (Drive ya jo folder aap ne chuna)." else "Is jagah save nahi ho saka.")
+                toast(context, if (ok) "Save ho gaya (Drive ya jo folder aapne chuna)." else "Is jagah save nahi ho saka.")
                 busy = false
             }
         }
@@ -246,9 +268,18 @@ fun YoutubeNotesScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBackClicked) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
-            Text("YouTube Notes", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Column {
+                Text("YouTube Notes", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Multi-AI Pipeline (Transcript + Groq / OpenRouter / DeepSeek / Gemini)",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         Column(
@@ -259,12 +290,6 @@ fun YoutubeNotesScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                "Lecture video ka link paste karein. App us video ke notes banayegi aur PDF, Word ya PowerPoint me download kar degi.",
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
             // ---------------------------------------------------------- 1. link
             NotesCard("1. YouTube link") {
                 OutlinedTextField(
@@ -283,7 +308,7 @@ fun YoutubeNotesScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Video public honi chahiye. Link Google (Gemini) ko bheja jata hai.",
+                    "Video public honi chahiye. Auto mode pehle free captions nikaalta hai (~30x kam tokens).",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -307,16 +332,6 @@ fun YoutubeNotesScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("Only a part of the video (long lectures)", fontSize = 13.sp, modifier = Modifier.weight(1f))
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = sharp, onCheckedChange = { sharp = it })
-                    Spacer(Modifier.width(8.dp))
-                    Text("Sharper picture (slides ka chhota text; zyada limit lagti hai)", fontSize = 13.sp, modifier = Modifier.weight(1f))
-                }
-                Text(
-                    "Lambi video (30 minute se zyada) app khud hisson me tod kar notes banati hai aur phir jod deti hai.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 if (partial) {
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -340,65 +355,272 @@ fun YoutubeNotesScreen(
                 }
             }
 
-            // ---------------------------------------------------------- 3. keys
-            NotesCard("3. Gemini API keys (1 se 5)") {
+            // ---------------------------------------------------------- 3. Multi-AI Pipeline
+            NotesCard("3. AI Pipeline (Har step ke liye alag AI)") {
                 Text(
-                    if (keys.isEmpty()) "Abhi koi key saved nahi hai."
-                    else "${keys.size} key saved hai. Ek ki limit khatam ho to app khud agli key use karti hai.",
-                    fontSize = 13.sp
+                    "Writer: ${pipeline.writerProvider.displayName}" +
+                        (pipeline.reviewerProvider?.let { "  |  Reviewer: ${it.displayName}" } ?: ""),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
                 )
-                Spacer(Modifier.height(6.dp))
-                TextButton(onClick = { showKeys = !showKeys }) {
-                    Text(if (showKeys) "Keys chhupayein" else "Keys dekhein / add karein")
+                TextButton(onClick = { showPipeline = !showPipeline }) {
+                    Text(if (showPipeline) "Pipeline chhupayein" else "Pipeline customize karein")
                 }
-                if (showKeys) {
-                    keys.forEachIndexed { i, k ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Key ${i + 1}: ${k.masked}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    if (k.coolingDownMinutes > 0) "Limit khatam: ${k.coolingDownMinutes} min baad dobara try hogi" else "Ready",
-                                    fontSize = 11.sp,
-                                    color = if (k.coolingDownMinutes > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(onClick = { vm.removeKey(i) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Remove key ${i + 1}")
-                            }
+
+                if (showPipeline) {
+                    Text("Video / Transcript Source", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ScrollChips(
+                        NotesSourceMode.values().map { it.label },
+                        pipeline.sourceMode.ordinal
+                    ) { i ->
+                        vm.setPipeline(pipeline.copy(sourceMode = NotesSourceMode.values()[i]))
+                    }
+
+                    if (pipeline.sourceMode == NotesSourceMode.GEMINI_VIDEO) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(checked = sharp, onCheckedChange = { sharp = it })
+                            Spacer(Modifier.width(8.dp))
+                            Text("Sharper picture (zyada tokens lagte hain)", fontSize = 12.sp, modifier = Modifier.weight(1f))
                         }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(
+                                checked = pipeline.includeVisualGemini,
+                                onCheckedChange = { vm.setPipeline(pipeline.copy(includeVisualGemini = it)) }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Slides/board bhi padho (Gemini Video extra step)",
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    // Step A: Notes Writer AI
+                    Text("Notes Writer AI (Main Draft)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    ScrollChips(
+                        providers.map { p ->
+                            val tag = if (p in configuredProviders) " ✓" else ""
+                            p.displayName.substringBefore(" (") + tag
+                        },
+                        providers.indexOf(pipeline.writerProvider).coerceAtLeast(0)
+                    ) { idx ->
+                        val p = providers[idx]
+                        vm.setPipeline(
+                            pipeline.copy(
+                                writerProvider = p,
+                                writerModel = vm.getSavedModelFor(p)
+                            )
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("Writer Model", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ScrollChips(
+                        pipeline.writerProvider.presetModels.map { it.substringAfterLast('/') },
+                        pipeline.writerProvider.presetModels.indexOf(pipeline.writerModel)
+                    ) { idx ->
+                        vm.setPipeline(pipeline.copy(writerModel = pipeline.writerProvider.presetModels[idx]))
                     }
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
-                        value = newKey,
-                        onValueChange = { newKey = it.trim() },
-                        label = { Text("Nayi Gemini API key") },
+                        value = pipeline.writerModel,
+                        onValueChange = { vm.setPipeline(pipeline.copy(writerModel = it)) },
+                        label = { Text("Writer Model ID (custom bhi likh sakte ho)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    // Step B: Reviewer & Quiz AI (Optional second AI)
+                    val revOptions = listOf("Off") + providers.map { it.displayName.substringBefore(" (") }
+                    val revSelected = pipeline.reviewerProvider?.let { providers.indexOf(it) + 1 } ?: 0
+                    Text("Reviewer / Polish & Quiz AI (Optional 2nd AI)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    ScrollChips(revOptions, revSelected) { idx ->
+                        if (idx == 0) {
+                            vm.setPipeline(pipeline.copy(reviewerProvider = null, reviewerModel = ""))
+                        } else {
+                            val p = providers[idx - 1]
+                            vm.setPipeline(
+                                pipeline.copy(
+                                    reviewerProvider = p,
+                                    reviewerModel = vm.getSavedModelFor(p)
+                                )
+                            )
+                        }
+                    }
+                    val rp = pipeline.reviewerProvider
+                    if (rp != null) {
+                        Spacer(Modifier.height(6.dp))
+                        ScrollChips(
+                            rp.presetModels.map { it.substringAfterLast('/') },
+                            rp.presetModels.indexOf(pipeline.reviewerModel)
+                        ) { idx ->
+                            vm.setPipeline(pipeline.copy(reviewerModel = rp.presetModels[idx]))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = pipeline.reviewerModel,
+                            onValueChange = { vm.setPipeline(pipeline.copy(reviewerModel = it)) },
+                            label = { Text("Reviewer Model ID") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     Spacer(Modifier.height(6.dp))
-                    Button(
-                        onClick = {
-                            val err = vm.addKey(newKey)
-                            if (err == null) {
-                                newKey = ""
-                                toast(context, "Key save ho gayi.")
-                            } else {
-                                toast(context, err)
-                            }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(
+                            checked = pipeline.autoFallback,
+                            onCheckedChange = { vm.setPipeline(pipeline.copy(autoFallback = it)) }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Auto-fallback (limit khatam ho to agli saved API key use karo)",
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // ---------------------------------------------------------- 4. API keys
+            NotesCard("4. API Keys (Encrypted on device)") {
+                val readyNames = if (configuredProviders.isEmpty()) "Koi key saved nahi"
+                else configuredProviders.joinToString(", ") { it.displayName.substringBefore(" (") }
+                Text("Ready: $readyNames", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { showKeys = !showKeys }) {
+                    Text(if (showKeys) "API keys chhupayein" else "API keys add / edit karein")
+                }
+
+                if (showKeys) {
+                    ScrollChips(
+                        providers.map { p ->
+                            val mark = if (p in configuredProviders) " ✓" else ""
+                            p.displayName.substringBefore(" (") + mark
                         },
-                        enabled = newKey.isNotBlank(),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) { Text("Add key") }
+                        providers.indexOf(selectedKeyProvider).coerceAtLeast(0)
+                    ) { idx ->
+                        selectedKeyProvider = providers[idx]
+                        revealKey = false
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    if (selectedKeyProvider == AiProvider.GEMINI) {
+                        Text(
+                            "Gemini Pool (1 se 5 alag project keys — automatic rotation):",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        keys.forEachIndexed { i, k ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Key ${i + 1}: ${k.masked}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (k.coolingDownMinutes > 0) "Cooldown: ${k.coolingDownMinutes} min" else "Ready",
+                                        fontSize = 11.sp,
+                                        color = if (k.coolingDownMinutes > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { vm.removeKey(i) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Remove key")
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = newGeminiKey,
+                            onValueChange = { newGeminiKey = it.trim() },
+                            label = { Text("Nayi Gemini API key") },
+                            placeholder = { Text(AiProvider.GEMINI.keyHint) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Button(
+                            onClick = {
+                                val err = vm.addKey(newGeminiKey)
+                                if (err == null) {
+                                    newGeminiKey = ""
+                                    toast(context, "Gemini key save ho gayi.")
+                                } else {
+                                    toast(context, err)
+                                }
+                            },
+                            enabled = newGeminiKey.isNotBlank(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) { Text("Add Gemini Key") }
+                    } else {
+                        Text(
+                            "${selectedKeyProvider.displayName} Key & Default Model:",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = providerKeyDraft,
+                            onValueChange = { providerKeyDraft = it.trim() },
+                            label = { Text("${selectedKeyProvider.displayName} API Key") },
+                            placeholder = { Text(selectedKeyProvider.keyHint) },
+                            singleLine = true,
+                            visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { revealKey = !revealKey }) {
+                                    Icon(
+                                        if (revealKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = "Show/hide key"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        ScrollChips(
+                            selectedKeyProvider.presetModels.map { it.substringAfterLast('/') },
+                            selectedKeyProvider.presetModels.indexOf(providerModelDraft)
+                        ) { idx ->
+                            providerModelDraft = selectedKeyProvider.presetModels[idx]
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = providerModelDraft,
+                            onValueChange = { providerModelDraft = it },
+                            label = { Text("Default Model ID") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Button(
+                            onClick = {
+                                val err = vm.saveProviderCredentials(
+                                    selectedKeyProvider, providerKeyDraft, providerModelDraft
+                                )
+                                if (err == null) {
+                                    toast(context, "${selectedKeyProvider.displayName} save ho gaya.")
+                                } else {
+                                    toast(context, err)
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) { Text("Save ${selectedKeyProvider.displayName}") }
+                    }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Free key: aistudio.google.com/apikey (alag alag Google account se 3 se 5 keys bana sakte hain). Keys is phone me encrypted save hoti hain.",
-                        fontSize = 12.sp,
+                        "Free keys: console.groq.com (Groq), openrouter.ai (OpenRouter), aistudio.google.com/apikey (Gemini). " +
+                            "OpenRouter ki ek hi key se multiple models alag steps par use ho sakte hain.",
+                        fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -457,7 +679,16 @@ fun YoutubeNotesScreen(
             // ---------------------------------------------------------- notes + download
             val d = doc
             if (d != null) {
-                NotesCard("4. Aap ke notes") {
+                NotesCard("5. Aap ke notes") {
+                    if (pipelineInfo.isNotBlank()) {
+                        Text(
+                            "Pipeline: $pipelineInfo",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
                     Text("Channel: ${d.cover.channel}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Text("Video: ${d.cover.videoTitle}", fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text("Topic: ${NotesParser.plain(d.cover.topic)}", fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -481,7 +712,7 @@ fun YoutubeNotesScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        NotesPalette.all.forEach { (name, argb) ->
+                        NotesPalette.all.forEach { (_, argb) ->
                             val selected = style.accent == argb
                             Box(
                                 modifier = Modifier
@@ -516,11 +747,11 @@ fun YoutubeNotesScreen(
                     }
                 }
 
-                NotesCard("5. Download") {
+                NotesCard("6. Download (Local Offline — 0 Tokens)") {
                     ScrollChips(NotesFormat.values().map { it.label }, formatIdx) { formatIdx = it }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "Har page par ScanPro AI watermark, neeche left me app ka naam, beech me page number aur right me Asif Qureshi likha hoga. Pehle page par channel ka naam aur topic hoga.",
+                        "Har page par ScanPro AI watermark, neeche left me app ka naam, beech me page number aur right me Asif Qureshi likha hoga.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
