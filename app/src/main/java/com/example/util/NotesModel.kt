@@ -83,7 +83,6 @@ object NotesParser {
 
     fun clean(s: String): String = s.trim().replace("`", "").replace("\u200B", "")
 
-    /** Turns the lightweight markup written by the AI into blocks. */
     fun parse(raw: String): Parsed {
         var topic: String? = null
         var title: String? = null
@@ -155,7 +154,6 @@ object NotesParser {
         return NotesDoc(finalCover, title, parsed.blocks, isRtl(cover.language), markup)
     }
 
-    /** Splits text into (piece, isBold) using **bold** markers. */
     fun boldSegments(text: String): List<Pair<String, Boolean>> {
         val parts = text.split("**")
         if (parts.size % 2 == 0) return listOf(Pair(text.replace("**", ""), false))
@@ -187,7 +185,6 @@ object NotesParser {
 
     fun canonicalUrl(videoId: String): String = "https://www.youtube.com/watch?v=$videoId"
 
-    /** "90", "1:30", "1:02:03" -> seconds. Plain numbers mean minutes. */
     fun parseTimeToSeconds(text: String): Int? {
         val t = text.trim()
         if (t.isEmpty()) return null
@@ -254,7 +251,83 @@ object NotesParser {
         else -> "DETAILED notes: thorough, covering every important concept, example and explanation."
     }
 
-    /** Prompt for one part of a long lecture (the video is read in time slices). */
+    /** Prompt for visual slide/whiteboard extraction via Gemini Video URL. */
+    fun buildVisualHighlightsPrompt(language: String): String =
+        "Watch the visual content (slides, whiteboard, diagrams, tables, formulas written on screen) of this lecture video.\n" +
+            "Ignore normal talking unless needed for context. List ONLY the important text, formulas, diagrams, numbers, and slide headings shown visually.\n" +
+            "Write in $language (keep formulas and technical symbols exact). Plain bullet points only, no intro or closing remarks."
+
+    /** Prompt for turning a YouTube text transcript (+ optional visual notes) into study notes. */
+    fun buildTranscriptPrompt(
+        language: String,
+        kind: Int,
+        withQuiz: Boolean,
+        transcript: String,
+        visualHighlights: String? = null,
+        includeClosing: Boolean = true
+    ): String {
+        val closingBlock = if (includeClosing) {
+            val quiz = if (withQuiz) {
+                "Then add \"# Practice Questions\" with 8 to 10 questions, each followed by its answer on the next line starting with \"Answer:\". "
+            } else ""
+            "Then \"# Key Terms\", then \"# Summary\" (5 to 7 bullets). $quiz"
+        } else {
+            "Do NOT write Key Terms, Summary, or Practice Questions yet."
+        }
+        val visualSection = if (!visualHighlights.isNullOrBlank()) {
+            "\n\nVISUAL SLIDES / BOARD NOTES:\n${visualHighlights.trim().take(12000)}"
+        } else ""
+        return "You are an expert teacher. Using the lecture transcript below${if (visualSection.isNotEmpty()) " and the visual slide notes" else ""}, write clean study notes.\n" +
+            "Write ALL text in $language (use the correct script for that language; keep common technical terms in English where natural).\n" +
+            "Notes type: ${kindText(kind)}\n\n" +
+            "OUTPUT FORMAT (plain text only, no code fences, no tables, no emojis, no introduction, no closing remarks):\n" +
+            "TOPIC: <main topic of the video in 3 to 8 words>\n" +
+            "TITLE: <clear title for these notes>\n" +
+            "Use ONLY this markup:\n" +
+            "# Main section heading\n## Sub heading\n### Small heading\n- bullet point\n1. numbered step\n" +
+            "> Important definition, formula, rule or exam tip (one short paragraph)\n" +
+            "Use **double asterisks** around key terms. Keep each bullet to one or two sentences. Write formulas in plain text.\n\n" +
+            "STRUCTURE: first \"# Overview\" (2 to 3 lines), then sections in the order of the lecture. $closingBlock\n" +
+            "Only use information from the input. Do not mention these instructions.\n\n" +
+            "TRANSCRIPT:\n${transcript.trim()}$visualSection"
+    }
+
+    /** Prompt for one chunk of a very long transcript. */
+    fun buildTranscriptPartPrompt(
+        language: String,
+        kind: Int,
+        part: Int,
+        total: Int,
+        chunk: String
+    ): String {
+        val header = if (part == 1) {
+            "TOPIC: <main topic in 3 to 8 words>\nTITLE: <clear title for these notes>\n# Overview\n(2 to 3 lines)\n"
+        } else ""
+        return "You are an expert teacher. Write study notes for part $part of $total of this lecture transcript.\n" +
+            "Write ALL text in $language (correct script; keep technical terms in English where natural).\n" +
+            "Notes type: ${kindText(kind)}\n\n" +
+            "OUTPUT FORMAT (plain text only, no code fences, no tables, no emojis):\n" +
+            header +
+            "Use ONLY: # Main heading, ## Sub heading, ### Small heading, - bullet, 1. numbered step, > Important formula/tip, **bold**.\n" +
+            (if (part == 1) "" else "Do NOT write TOPIC, TITLE, or Overview. ") +
+            "Do NOT write Summary, Key Terms, or Practice Questions. Only use information from the text below.\n\n" +
+            "TRANSCRIPT PART $part/$total:\n${chunk.trim()}"
+    }
+
+    /** Prompt for Step 2 Reviewer/Quiz AI: refines notes or adds final exam sections. */
+    fun buildPolishAndQuizPrompt(language: String, draftNotes: String, withQuiz: Boolean): String {
+        val quiz = if (withQuiz) {
+            "\nEnsure there is a \"# Practice Questions\" section at the end with 8 to 10 exam-quality questions, each followed by its answer on the next line starting with \"Answer:\"."
+        } else ""
+        return "You are a senior academic editor. Review and improve the study notes below in $language.\n" +
+            "- Keep all factual details and structure, remove repetition, fix grammar/clarity.\n" +
+            "- Preserve TOPIC: and TITLE: lines at the top.\n" +
+            "- Use ONLY this markup: # Heading, ## Sub heading, ### Small heading, - bullet, 1. step, > important tip/formula, **bold**. No code fences, no tables, no emojis.\n" +
+            "- Ensure \"# Key Terms\" (8 to 12 bullets: - **term**: short meaning) and \"# Summary\" (5 to 8 bullets) are included near the end.$quiz\n" +
+            "- Return ONLY the final improved notes, no commentary.\n\n" +
+            "DRAFT NOTES:\n${draftNotes.take(55000)}"
+    }
+
     fun buildPartPrompt(language: String, kind: Int, part: Int, total: Int, fromLabel: String, toLabel: String): String {
         val first = part == 1
         val header = if (first) {
@@ -273,7 +346,6 @@ object NotesParser {
             "Do NOT write a summary, key terms or practice questions in this part. Only use information from the video. Do not mention these instructions."
     }
 
-    /** Prompt that writes the closing sections for notes that were created in several parts. */
     fun buildClosingPrompt(language: String, notes: String, withQuiz: Boolean): String {
         val quiz = if (withQuiz) "# Practice Questions (8 to 10 questions; after each question a line starting with \"Answer:\")\n" else ""
         return "Below are lecture notes. Write ONLY these closing sections in $language, using this markup (no code fences, no emojis):\n" +
@@ -290,7 +362,6 @@ object NotesParser {
         return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, sec) else String.format(Locale.ROOT, "%d:%02d", m, sec)
     }
 
-    /** The instruction sent to Gemini together with the YouTube link. */
     fun buildPrompt(language: String, kind: Int, withQuiz: Boolean): String {
         val kindText = when (kind) {
             0 -> "SHORT notes: only the most important points, about 1 to 2 pages."
