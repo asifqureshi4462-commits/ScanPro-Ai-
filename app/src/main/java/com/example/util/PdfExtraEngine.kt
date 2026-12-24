@@ -774,12 +774,14 @@ object PdfExtraEngine {
 
     // ------------------------------------------------------------------ text / HTML -> PDF
 
-    suspend fun fetchUrlText(url: String): String = withContext(Dispatchers.IO) {
+    suspend fun fetchUrlText(url: String, extraHeaders: Map<String, String> = emptyMap()): String = withContext(Dispatchers.IO) {
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
-        val req = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (Android) ScanProAI").build()
+        val rb = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (Android) ScanProAI")
+        extraHeaders.forEach { (k, v) -> rb.header(k, v) }
+        val req = rb.build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw java.io.IOException("The website answered with error ${resp.code}.")
             resp.body?.string() ?: ""

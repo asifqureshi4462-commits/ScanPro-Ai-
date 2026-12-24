@@ -19,6 +19,7 @@ import com.example.util.NotesStyle
 import com.example.util.PdfExtraEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -144,13 +145,68 @@ class YoutubeNotesViewModel(
         }
     }
 
+    private fun isTooLong(f: AiResult.Failure): Boolean =
+        f.message.contains("input token count", ignoreCase = true) && f.message.contains("exceed", ignoreCase = true)
+
+    private fun isRateLimit(f: AiResult.Failure): Boolean =
+        f.code == 429 || f.message.contains("quota", ignoreCase = true) ||
+            f.message.contains("rate limit", ignoreCase = true) || f.message.contains("limit khatam", ignoreCase = true)
+
+    private fun friendly(f: AiResult.Failure): String =
+        if (isTooLong(f)) {
+            "Ye video itni lambi hai ke ek hissa bhi Gemini ki limit se bada ho gaya. " +
+                "'Only a part of the video' chalu karke chhota hissa (From / To) chunein, ya 'Sharper picture' band rakhein."
+        } else {
+            f.message
+        }
+
+    /** Total length of the video in seconds, read from the public watch page (no API key needed). */
+    private suspend fun fetchDurationSeconds(videoId: String): Int? = withContext(Dispatchers.IO) {
+        try {
+            val html = PdfExtraEngine.fetchUrlText(
+                "https://www.youtube.com/watch?v=$videoId",
+                mapOf("Cookie" to "CONSENT=YES+1; SOCS=CAI", "Accept-Language" to "en-US,en;q=0.9")
+            )
+            val m = Regex("\"lengthSeconds\":\"(\\d+)\"").find(html)
+            m?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Calls Gemini; when every key hits its per-minute limit it waits and tries again (twice). */
+    private suspend fun callWithRetry(
+        url: String,
+        prompt: String,
+        startSec: Int?,
+        endSec: Int?,
+        lowRes: Boolean,
+        label: String
+    ): AiResult {
+        var attempt = 0
+        val prefix = if (label.isNotEmpty()) "$label: " else ""
+        while (true) {
+            val r = gemini.generateYoutubeNotesResult(url, prompt, startSec, endSec, lowRes) { i, n ->
+                _phase.value = NotesPhase.Working(prefix + "Gemini key $i / $n se notes ban rahe hain...")
+            }
+            if (r is AiResult.Failure && attempt < 2 && isRateLimit(r) && !isTooLong(r)) {
+                attempt++
+                _phase.value = NotesPhase.Working(prefix + "Gemini ki limit puri hai. 70 second ruk kar dobara try ho raha hai ($attempt/2)...")
+                delay(70_000L)
+                continue
+            }
+            return r
+        }
+    }
+
     fun generate(
         url: String,
         language: String,
         kind: Int,
         quiz: Boolean,
         startText: String,
-        endText: String
+        endText: String,
+        sharp: Boolean
     ) {
         if (job?.isActive == true) return
         val id = NotesParser.extractVideoId(url)
@@ -176,27 +232,93 @@ class YoutubeNotesViewModel(
         job = viewModelScope.launch {
             _phase.value = NotesPhase.Working("Video ki jaankari le raha hoon...")
             val info = fetchVideoInfo(canonical)
-            _phase.value = NotesPhase.Working("Gemini video dekh kar notes bana raha hai. Isme 1 se 5 minute lag sakte hain...")
-            val prompt = NotesParser.buildPrompt(language, kind, quiz)
-            val res = gemini.generateYoutubeNotesResult(canonical, prompt, start, end) { i, n ->
-                _phase.value = NotesPhase.Working("Gemini key $i / $n se notes ban rahe hain...")
-            }
-            when (res) {
-                is AiResult.Failure -> _phase.value = NotesPhase.Failed(res.message)
-                is AiResult.Success -> {
-                    val videoTitle = info?.first?.takeIf { it.isNotBlank() } ?: "YouTube lecture"
-                    val channel = info?.second?.takeIf { it.isNotBlank() } ?: "YouTube"
-                    val cover = NotesCover(channel, videoTitle, videoTitle, canonical, language, NotesParser.todayText())
-                    val doc = NotesParser.build(cover, res.text)
-                    if (doc.blocks.size < 2) {
-                        _phase.value = NotesPhase.Failed("Gemini ne sahi notes nahi diye. Dobara try karein.")
-                    } else {
-                        _current.value = doc
-                        _phase.value = NotesPhase.Idle
-                        val item = NotesHistoryItem(System.currentTimeMillis(), doc.cover, doc.title, doc.markup, System.currentTimeMillis())
-                        withContext(Dispatchers.IO) { store.save(item) }
-                        _history.value = withContext(Dispatchers.IO) { store.list() }
+            val duration = fetchDurationSeconds(id)
+
+            val lowRes = !sharp
+            // A slice must stay small enough for Gemini's input limit and the free per-minute limit.
+            val segLen = if (sharp) 720 else 1800
+            val tokensPerSecond = if (sharp) 290 else 98
+            val rangeStart = start ?: 0
+            val rangeEnd: Int? = end ?: duration
+            val total: Int? = rangeEnd?.let { it - rangeStart }
+            var failure: String? = null
+
+            suspend fun runSegments(from: Int, to: Int, lastOpen: Boolean): String? {
+                val parts = Math.ceil((to - from).toDouble() / segLen).toInt().coerceAtLeast(1)
+                if (parts > 14) {
+                    failure = "Video bahut lambi hai (lagbhag ${(to - from) / 3600 + 1} ghante). 'Only a part of the video' se hissa chunein."
+                    return null
+                }
+                val sb = StringBuilder()
+                for (i in 0 until parts) {
+                    val s0 = from + i * segLen
+                    val e0: Int? = if (i == parts - 1) (if (lastOpen) null else to) else s0 + segLen
+                    val label = "Part ${i + 1}/$parts"
+                    _phase.value = NotesPhase.Working("$label (${NotesParser.timeLabel(s0)} se ${if (e0 != null) NotesParser.timeLabel(e0) else "end"} tak) ban raha hai...")
+                    val p = NotesParser.buildPartPrompt(
+                        language, kind, i + 1, parts,
+                        NotesParser.timeLabel(s0), if (e0 != null) NotesParser.timeLabel(e0) else "the end of the video"
+                    )
+                    val r = callWithRetry(canonical, p, s0, e0, lowRes, label)
+                    when (r) {
+                        is AiResult.Failure -> {
+                            failure = friendly(r)
+                            return null
+                        }
+                        is AiResult.Success -> {
+                            val cleaned = r.text.lines().filter { line ->
+                                val u = line.trim().uppercase()
+                                i == 0 || !(u.startsWith("TOPIC:") || u.startsWith("TITLE:"))
+                            }.joinToString("\n")
+                            sb.append(cleaned.trim()).append("\n\n")
+                        }
                     }
+                }
+                _phase.value = NotesPhase.Working("Key terms aur summary ban rahi hai...")
+                val closing = gemini.generateGeminiTextResult(NotesParser.buildClosingPrompt(language, sb.toString(), quiz))
+                if (closing is AiResult.Success) sb.append(closing.text.trim()).append("\n")
+                return sb.toString()
+            }
+
+            var text: String? = null
+            if (total != null && total > segLen) {
+                text = runSegments(rangeStart, rangeEnd ?: (rangeStart + total), lastOpen = false)
+            } else {
+                _phase.value = NotesPhase.Working("Gemini video dekh kar notes bana raha hai. Isme 1 se 5 minute lag sakte hain...")
+                val prompt = NotesParser.buildPrompt(language, kind, quiz)
+                val r = callWithRetry(canonical, prompt, start, end, lowRes, "")
+                when (r) {
+                    is AiResult.Success -> text = r.text
+                    is AiResult.Failure -> {
+                        val n = Regex("input token count[^0-9]*(\\d+)", RegexOption.IGNORE_CASE).find(r.message)
+                            ?.groupValues?.get(1)?.toIntOrNull()
+                        if (isTooLong(r) && total == null && n != null) {
+                            // duration was unknown: work it out from the token count in the error
+                            val estSeconds = rangeStart + Math.ceil(n.toDouble() / tokensPerSecond).toInt()
+                            text = runSegments(rangeStart, estSeconds, lastOpen = true)
+                        } else {
+                            failure = friendly(r)
+                        }
+                    }
+                }
+            }
+
+            val finalText = text
+            if (finalText == null) {
+                _phase.value = NotesPhase.Failed(failure ?: "Notes nahi ban sake. Dobara try karein.")
+            } else {
+                val videoTitle = info?.first?.takeIf { it.isNotBlank() } ?: "YouTube lecture"
+                val channel = info?.second?.takeIf { it.isNotBlank() } ?: "YouTube"
+                val cover = NotesCover(channel, videoTitle, videoTitle, canonical, language, NotesParser.todayText())
+                val doc = NotesParser.build(cover, finalText)
+                if (doc.blocks.size < 2) {
+                    _phase.value = NotesPhase.Failed("Gemini ne sahi notes nahi diye. Dobara try karein.")
+                } else {
+                    _current.value = doc
+                    _phase.value = NotesPhase.Idle
+                    val item = NotesHistoryItem(System.currentTimeMillis(), doc.cover, doc.title, doc.markup, System.currentTimeMillis())
+                    withContext(Dispatchers.IO) { store.save(item) }
+                    _history.value = withContext(Dispatchers.IO) { store.list() }
                 }
             }
             refreshKeys()

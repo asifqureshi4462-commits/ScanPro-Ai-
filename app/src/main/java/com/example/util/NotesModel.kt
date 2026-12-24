@@ -248,6 +248,48 @@ object NotesParser {
         return sb.toString().replace(Regex("\n{3,}"), "\n\n")
     }
 
+    private fun kindText(kind: Int): String = when (kind) {
+        0 -> "SHORT notes: only the most important points."
+        2 -> "EXAM-FOCUSED notes: definitions, formulas, steps, comparisons and likely exam points, concise but complete."
+        else -> "DETAILED notes: thorough, covering every important concept, example and explanation."
+    }
+
+    /** Prompt for one part of a long lecture (the video is read in time slices). */
+    fun buildPartPrompt(language: String, kind: Int, part: Int, total: Int, fromLabel: String, toLabel: String): String {
+        val first = part == 1
+        val header = if (first) {
+            "TOPIC: <main topic of the whole lecture in 3 to 8 words>\nTITLE: <clear title for these notes>\n# Overview\n(2 to 3 lines about what this lecture covers)\n"
+        } else ""
+        return "You are an expert teacher. Watch this part of a long lecture video carefully (speech and anything shown on screen) and write study notes.\n" +
+            "This is part $part of $total. Cover ONLY the video between $fromLabel and $toLabel.\n" +
+            "Write ALL text in $language (use the correct script for that language; keep common technical terms in English where natural).\n" +
+            "Notes type: ${kindText(kind)}\n\n" +
+            "OUTPUT FORMAT (plain text only, no code fences, no tables, no emojis, no closing remarks):\n" +
+            header +
+            "Use ONLY this markup: # Main section heading, ## Sub heading, ### Small heading, - bullet point, 1. numbered step, " +
+            "> Important definition, formula, rule or exam tip (one short paragraph). Use **double asterisks** around key terms.\n" +
+            "Follow the order of the lecture. " +
+            (if (first) "" else "Do NOT write an overview. Do NOT write TOPIC or TITLE lines. ") +
+            "Do NOT write a summary, key terms or practice questions in this part. Only use information from the video. Do not mention these instructions."
+    }
+
+    /** Prompt that writes the closing sections for notes that were created in several parts. */
+    fun buildClosingPrompt(language: String, notes: String, withQuiz: Boolean): String {
+        val quiz = if (withQuiz) "# Practice Questions (8 to 10 questions; after each question a line starting with \"Answer:\")\n" else ""
+        return "Below are lecture notes. Write ONLY these closing sections in $language, using this markup (no code fences, no emojis):\n" +
+            "# Key Terms (8 to 12 bullets in the form: - **term**: short meaning)\n" +
+            "# Summary (6 to 8 bullets covering the whole lecture)\n" +
+            quiz +
+            "Use only the notes below. Do not repeat the notes. Do not mention these instructions.\n\nNOTES:\n" + notes.take(60000)
+    }
+
+    fun timeLabel(totalSeconds: Int): String {
+        val h = totalSeconds / 3600
+        val m = (totalSeconds % 3600) / 60
+        val sec = totalSeconds % 60
+        return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, sec) else String.format(Locale.ROOT, "%d:%02d", m, sec)
+    }
+
     /** The instruction sent to Gemini together with the YouTube link. */
     fun buildPrompt(language: String, kind: Int, withQuiz: Boolean): String {
         val kindText = when (kind) {

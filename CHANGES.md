@@ -79,3 +79,14 @@ Naya tool: **AI & OCR > YouTube Notes**. YouTube lecture ka link paste karein, G
 ## Naye / badle files (v3)
 - NAYI: util/NotesModel.kt, util/NotesPdfExporter.kt, util/NotesOfficeExporter.kt, util/NotesStore.kt, ui/YoutubeNotesViewModel.kt, ui/screens/YoutubeNotesScreen.kt
 - BADLI: data/ai/GeminiService.kt, ui/screens/ToolsScreen.kt, util/PdfExtraEngine.kt (sirf visibility)
+
+---
+# v4 - Lambi YouTube video fix (19 Dec 2026)
+
+Error: "input token count exceeds the maximum (1048576)" = video ek baar me Gemini ki limit se bahut badi thi (API key ya code ka fault nahi).
+
+- Video ab by default "low resolution" me padhi jati hai (kam tokens, lecture ke liye kaafi).
+- Video ki length YouTube page se pata karke, 30 minute se lambi video **khud 30-30 minute ke hisson me** tod kar notes banati hai, phir sab ko jod kar Key Terms + Summary (+ practice questions) likhti hai.
+- Har hissa alag Gemini key se ho sakta hai; per-minute limit aaye to 70 second ruk kar dobara try karti hai.
+- Naya switch: "Sharper picture" (slides ka chhota text; 12 minute ke hisse, zyada limit).
+- Badli files: data/ai/GeminiService.kt, util/NotesModel.kt, util/PdfExtraEngine.kt, ui/YoutubeNotesViewModel.kt, ui/screens/YoutubeNotesScreen.kt

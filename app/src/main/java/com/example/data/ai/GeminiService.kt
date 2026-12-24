@@ -323,6 +323,7 @@ class GeminiService {
         prompt: String,
         startSec: Int? = null,
         endSec: Int? = null,
+        lowRes: Boolean = false,
         onKey: (Int, Int) -> Unit = { _, _ -> }
     ): AiResult = withContext(Dispatchers.IO) {
         val models = listOf(getSavedModelFor(AiProvider.GEMINI), "gemini-2.5-flash", "gemini-flash-latest")
@@ -333,7 +334,35 @@ class GeminiService {
             runWithGeminiKeys("", onKey) { key ->
                 var res: AiResult = AiResult.Failure("No Gemini model is available.")
                 for (m in models) {
-                    res = callGeminiYoutube(key, m, youtubeUrl, prompt, startSec, endSec)
+                    res = callGeminiYoutube(key, m, youtubeUrl, prompt, startSec, endSec, lowRes)
+                    if (lowRes && res is AiResult.Failure && res.message.contains("resolution", ignoreCase = true)) {
+                        // this model does not accept the low-resolution setting: try again without it
+                        res = callGeminiYoutube(key, m, youtubeUrl, prompt, startSec, endSec, false)
+                    }
+                    val f = res as? AiResult.Failure ?: break
+                    val notFound = f.code == 404 ||
+                        f.message.contains("not found", ignoreCase = true) ||
+                        f.message.contains("not supported", ignoreCase = true)
+                    if (!notFound) break
+                }
+                res
+            }
+        } catch (e: Exception) {
+            AiResult.Failure(e.message ?: "Could not reach Gemini.", -1)
+        }
+    }
+
+    /** Text-only request that uses the Gemini key pool (rotation) whatever provider is selected. */
+    suspend fun generateGeminiTextResult(prompt: String): AiResult = withContext(Dispatchers.IO) {
+        val models = listOf(getSavedModelFor(AiProvider.GEMINI), "gemini-2.5-flash", "gemini-flash-latest")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        try {
+            runWithGeminiKeys("") { key ->
+                var res: AiResult = AiResult.Failure("No Gemini model is available.")
+                for (m in models) {
+                    res = callGemini(apiKey = key, model = m, prompt = prompt, bitmap = null)
                     val f = res as? AiResult.Failure ?: break
                     val notFound = f.code == 404 ||
                         f.message.contains("not found", ignoreCase = true) ||
@@ -357,7 +386,8 @@ class GeminiService {
         youtubeUrl: String,
         prompt: String,
         startSec: Int?,
-        endSec: Int?
+        endSec: Int?,
+        lowRes: Boolean
     ): AiResult {
         val cleanModel = model.removePrefix("models/")
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
@@ -369,12 +399,11 @@ class GeminiService {
             videoPart.put("video_metadata", meta)
         }
         val parts = JSONArray().put(videoPart).put(JSONObject().put("text", prompt))
+        val genConfig = JSONObject().put("temperature", 0.4).put("maxOutputTokens", 16384)
+        if (lowRes) genConfig.put("mediaResolution", "MEDIA_RESOLUTION_LOW")
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-            .put(
-                "generationConfig",
-                JSONObject().put("temperature", 0.4).put("maxOutputTokens", 16384)
-            )
+            .put("generationConfig", genConfig)
         val request = Request.Builder()
             .url(url)
             .addHeader("x-goog-api-key", apiKey)

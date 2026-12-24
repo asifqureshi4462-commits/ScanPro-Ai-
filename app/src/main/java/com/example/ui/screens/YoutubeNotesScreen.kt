@@ -173,6 +173,7 @@ fun YoutubeNotesScreen(
     var kind by remember { mutableStateOf(vm.savedInt("kind", 1)) }
     var quiz by remember { mutableStateOf(vm.savedBool("quiz", false)) }
     var partial by remember { mutableStateOf(false) }
+    var sharp by remember { mutableStateOf(false) }
     var startText by remember { mutableStateOf("") }
     var endText by remember { mutableStateOf("") }
     var formatIdx by remember {
@@ -306,6 +307,16 @@ fun YoutubeNotesScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("Only a part of the video (long lectures)", fontSize = 13.sp, modifier = Modifier.weight(1f))
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = sharp, onCheckedChange = { sharp = it })
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sharper picture (slides ka chhota text; zyada limit lagti hai)", fontSize = 13.sp, modifier = Modifier.weight(1f))
+                }
+                Text(
+                    "Lambi video (30 minute se zyada) app khud hisson me tod kar notes banati hai aur phir jod deti hai.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 if (partial) {
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -429,7 +440,7 @@ fun YoutubeNotesScreen(
                     vm.saveChoice(NOTE_LANGUAGES[langIdx], kind, quiz, format)
                     vm.generate(
                         url, NOTE_LANGUAGES[langIdx], kind, quiz,
-                        if (partial) startText else "", if (partial) endText else ""
+                        if (partial) startText else "", if (partial) endText else "", sharp
                     )
                 },
                 enabled = !working && url.isNotBlank(),
