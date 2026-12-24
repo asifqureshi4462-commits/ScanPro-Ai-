@@ -5,9 +5,9 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.widget.Toast
 import com.example.util.MlKitOcrHelper
-import android.util.Base64
 import com.example.util.SecurityHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +41,25 @@ enum class AiProvider(
             "qwen/qwen2.5-vl-72b-instruct:free",
             "meta-llama/llama-3.3-70b-instruct:free",
             "mistralai/mistral-small-3.1-24b-instruct:free"
+        )
+    ),
+    GROQ(
+        displayName = "Groq",
+        defaultModel = "openai/gpt-oss-120b",
+        keyHint = "gsk_...",
+        presetModels = listOf(
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b"
+        )
+    ),
+    DEEPSEEK(
+        displayName = "DeepSeek",
+        defaultModel = "deepseek-flash",
+        keyHint = "sk-...",
+        presetModels = listOf(
+            "deepseek-flash",
+            "deepseek-v4-pro"
         )
     ),
     GEMINI(
@@ -93,6 +112,13 @@ class GeminiService {
         .writeTimeout(45, TimeUnit.SECONDS)
         .build()
 
+    private val longClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(6, TimeUnit.MINUTES)
+            .callTimeout(8, TimeUnit.MINUTES)
+            .build()
+    }
+
     private var prefs: SharedPreferences? = null
     private var appCtx: Context? = null
     private var securePrefs: SharedPreferences? = null
@@ -109,7 +135,6 @@ class GeminiService {
         prefs = sp
         securePrefs = secSp
 
-        // Migrate plain-text keys from legacy SharedPreferences to hardware-backed EncryptedSharedPreferences
         AiProvider.values().forEach { p ->
             val legacyKey = sp.getString("ai_key_${p.name}", "")?.trim().orEmpty()
             if (legacyKey.isNotEmpty()) {
@@ -133,14 +158,59 @@ class GeminiService {
         )
     }
 
-    fun getSavedKeyFor(provider: AiProvider): String {
-        return getSavedKeyForProvider(provider)
-    }
+    fun getSavedKeyFor(provider: AiProvider): String = getSavedKeyForProvider(provider)
 
     fun getSavedModelFor(provider: AiProvider): String {
         val sp = prefs ?: return provider.defaultModel
         return sp.getString("ai_model_${provider.name}", provider.defaultModel)
             ?.takeIf { it.isNotBlank() } ?: provider.defaultModel
+    }
+
+    /** Returns every AI provider that currently has at least one saved API key. */
+    fun getConfiguredProviders(): List<AiProvider> {
+        return AiProvider.values().filter { p ->
+            if (p == AiProvider.GEMINI) getGeminiKeyPool().isNotEmpty()
+            else getSavedKeyForProvider(p).isNotBlank()
+        }
+    }
+
+    /** Saves an API key for a specific provider without changing the main AI Chat active provider. */
+    fun saveKeyFor(provider: AiProvider, apiKey: String) {
+        val cleanKey = apiKey.trim()
+        securePrefs?.edit()
+            ?.putString("ai_key_${provider.name}", cleanKey)
+            ?.apply()
+        prefs?.edit()?.remove("ai_key_${provider.name}")?.apply()
+
+        if (provider == AiProvider.GEMINI) {
+            val existingExtra = securePrefs?.getString("gemini_key_pool", "").orEmpty()
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != cleanKey }
+            val merged = (if (cleanKey.isNotEmpty()) listOf(cleanKey) + existingExtra else existingExtra)
+                .distinct()
+                .take(MAX_GEMINI_KEYS)
+            securePrefs?.edit()?.putString("gemini_key_pool", merged.joinToString("\n"))?.apply()
+            synchronized(keyCooldownUntil) {
+                keyCooldownUntil.remove(cleanKey)
+                keyCooldownUntil.keys.retainAll(merged.toSet())
+            }
+        }
+
+        val cfg = _config.value
+        if (cfg.provider == provider) {
+            _config.value = cfg.copy(apiKey = cleanKey)
+        }
+    }
+
+    /** Saves a preferred model ID for a specific provider without changing the main AI Chat provider. */
+    fun saveModelFor(provider: AiProvider, model: String) {
+        val cleanModel = model.trim().ifBlank { provider.defaultModel }
+        prefs?.edit()?.putString("ai_model_${provider.name}", cleanModel)?.apply()
+        val cfg = _config.value
+        if (cfg.provider == provider) {
+            _config.value = cfg.copy(model = cleanModel)
+        }
     }
 
     private fun getSavedKeyForProvider(provider: AiProvider): String {
@@ -167,9 +237,7 @@ class GeminiService {
             ?.remove("ai_key_${provider.name}")
             ?.apply()
 
-        securePrefs?.edit()
-            ?.putString("ai_key_${provider.name}", cleanKey)
-            ?.apply()
+        saveKeyFor(provider, cleanKey)
 
         _config.value = AiConfig(
             provider = provider,
@@ -180,13 +248,13 @@ class GeminiService {
 
     fun isConfigured(): Boolean = _config.value.apiKey.isNotBlank()
 
-    private fun missingKeyMessage(): String {
-        val p = _config.value.provider.displayName
-        return "⚠️ $p API key set nahi hai.\n\nUpar ⚙️ AI Settings icon par tap karke apni OpenRouter, Gemini, ChatGPT ya Claude API key daalein."
+    private fun missingKeyMessage(provider: AiProvider = _config.value.provider): String {
+        val p = provider.displayName
+        return "⚠️ $p API key set nahi hai.\n\nAPI Settings me apni $p API key daalein."
     }
 
     // -------------------------------------------------------------------------
-    // GEMINI KEY POOL: up to 5 keys. When one key's limit is over, the next key is used automatically.
+    // GEMINI KEY POOL
     // -------------------------------------------------------------------------
 
     data class GeminiKeyStatus(val masked: String, val coolingDownMinutes: Int)
@@ -196,7 +264,6 @@ class GeminiService {
     @Volatile
     private var lastGoodKey: String? = null
 
-    /** Primary Gemini key (AI Settings) plus the extra keys saved from the YouTube Notes screen. */
     fun getGeminiKeyPool(): List<String> {
         val sec = securePrefs ?: return emptyList()
         val primary = getSavedKeyForProvider(AiProvider.GEMINI)
@@ -208,7 +275,6 @@ class GeminiService {
             .take(MAX_GEMINI_KEYS)
     }
 
-    /** Saves the whole pool. The first key also becomes the normal Gemini key used by all AI features. */
     fun saveGeminiKeyPool(keys: List<String>) {
         val clean = keys.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_GEMINI_KEYS)
         securePrefs?.edit()
@@ -261,7 +327,7 @@ class GeminiService {
         val code = f.code ?: -1
         val ms = when {
             m.contains("api key not valid") || m.contains("api_key_invalid") ||
-                m.contains("api key expired") || m.contains("api key") && m.contains("invalid") -> 24L * 60L * 60L * 1000L
+                m.contains("api key expired") || (m.contains("api key") && m.contains("invalid")) -> 24L * 60L * 60L * 1000L
             code == 403 || m.contains("permission_denied") || m.contains("expired") -> 5L * 60L * 1000L
             m.contains("perday") || m.contains("per day") || m.contains("daily") -> 6L * 60L * 60L * 1000L
             code == 503 || code == 500 || m.contains("overloaded") -> 30L * 1000L
@@ -270,10 +336,6 @@ class GeminiService {
         synchronized(keyCooldownUntil) { keyCooldownUntil[key] = System.currentTimeMillis() + ms }
     }
 
-    /**
-     * Runs [call] with the saved Gemini keys, one after another, until one works.
-     * [onKey] reports which key (1-based) is being tried out of how many.
-     */
     private fun runWithGeminiKeys(
         fallbackKey: String,
         onKey: ((Int, Int) -> Unit)? = null,
@@ -281,14 +343,14 @@ class GeminiService {
     ): AiResult {
         var keys = orderedGeminiKeys()
         if (keys.isEmpty() && fallbackKey.isNotBlank()) keys = listOf(fallbackKey)
-        if (keys.isEmpty()) return AiResult.Failure(missingKeyMessage())
+        if (keys.isEmpty()) return AiResult.Failure(missingKeyMessage(AiProvider.GEMINI))
         var lastFailure: AiResult.Failure = AiResult.Failure("No Gemini key worked.")
         for (i in keys.indices) {
             val k = keys[i]
             onKey?.invoke(i + 1, keys.size)
             val r = try {
                 call(k)
-            } catch (e: IOException) {
+            } catch (_: IOException) {
                 return AiResult.Failure("Network error: Please check your internet connection.", -1)
             }
             when (r) {
@@ -314,10 +376,114 @@ class GeminiService {
         }
     }
 
-    /**
-     * Sends a public YouTube link to Gemini (no download needed) and returns the written answer.
-     * Works with the Gemini key pool, whatever AI provider is selected in settings.
-     */
+    // -------------------------------------------------------------------------
+    // MULTI-AI PIPELINE HELPER
+    // -------------------------------------------------------------------------
+
+    suspend fun generateTextWithProviderResult(
+        provider: AiProvider,
+        model: String? = null,
+        prompt: String,
+        onKey: ((Int, Int) -> Unit)? = null
+    ): AiResult = withContext(Dispatchers.IO) {
+        val chosenModel = model?.trim()?.takeIf { it.isNotEmpty() } ?: getSavedModelFor(provider)
+        try {
+            when (provider) {
+                AiProvider.GEMINI -> {
+                    val models = listOf(chosenModel, "gemini-2.5-flash", "gemini-flash-latest")
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                    runWithGeminiKeys("", onKey) { key ->
+                        var res: AiResult = AiResult.Failure("No Gemini model is available.")
+                        for (m in models) {
+                            res = callGemini(apiKey = key, model = m, prompt = prompt, bitmap = null, useLongTimeout = true)
+                            val f = res as? AiResult.Failure ?: break
+                            val notFound = f.code == 404 ||
+                                f.message.contains("not found", ignoreCase = true) ||
+                                f.message.contains("not supported", ignoreCase = true)
+                            if (!notFound) break
+                        }
+                        res
+                    }
+                }
+
+                AiProvider.OPENROUTER -> {
+                    val key = getSavedKeyForProvider(provider)
+                    if (key.isBlank()) return@withContext AiResult.Failure(missingKeyMessage(provider))
+                    callOpenAiCompatible(
+                        endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                        apiKey = key,
+                        model = chosenModel,
+                        prompt = prompt,
+                        bitmap = null,
+                        isOpenRouter = true,
+                        useLongTimeout = true
+                    )
+                }
+
+                AiProvider.GROQ -> {
+                    val key = getSavedKeyForProvider(provider)
+                    if (key.isBlank()) return@withContext AiResult.Failure(missingKeyMessage(provider))
+                    callOpenAiCompatible(
+                        endpoint = "https://api.groq.com/openai/v1/chat/completions",
+                        apiKey = key,
+                        model = chosenModel,
+                        prompt = prompt,
+                        bitmap = null,
+                        isOpenRouter = false,
+                        useLongTimeout = true
+                    )
+                }
+
+                AiProvider.DEEPSEEK -> {
+                    val key = getSavedKeyForProvider(provider)
+                    if (key.isBlank()) return@withContext AiResult.Failure(missingKeyMessage(provider))
+                    callOpenAiCompatible(
+                        endpoint = "https://api.deepseek.com/chat/completions",
+                        apiKey = key,
+                        model = chosenModel,
+                        prompt = prompt,
+                        bitmap = null,
+                        isOpenRouter = false,
+                        useLongTimeout = true
+                    )
+                }
+
+                AiProvider.OPENAI -> {
+                    val key = getSavedKeyForProvider(provider)
+                    if (key.isBlank()) return@withContext AiResult.Failure(missingKeyMessage(provider))
+                    callOpenAiCompatible(
+                        endpoint = "https://api.openai.com/v1/chat/completions",
+                        apiKey = key,
+                        model = chosenModel,
+                        prompt = prompt,
+                        bitmap = null,
+                        isOpenRouter = false,
+                        useLongTimeout = true
+                    )
+                }
+
+                AiProvider.CLAUDE -> {
+                    val key = getSavedKeyForProvider(provider)
+                    if (key.isBlank()) return@withContext AiResult.Failure(missingKeyMessage(provider))
+                    callClaude(
+                        apiKey = key,
+                        model = chosenModel,
+                        prompt = prompt,
+                        bitmap = null,
+                        useLongTimeout = true,
+                        maxTokens = 8192
+                    )
+                }
+            }
+        } catch (_: IOException) {
+            AiResult.Failure("Network error: Please check your internet connection.", -1)
+        } catch (e: Exception) {
+            AiResult.Failure(e.message ?: "Unable to reach ${provider.displayName}", -1)
+        }
+    }
+
     suspend fun generateYoutubeNotesResult(
         youtubeUrl: String,
         prompt: String,
@@ -336,7 +502,6 @@ class GeminiService {
                 for (m in models) {
                     res = callGeminiYoutube(key, m, youtubeUrl, prompt, startSec, endSec, lowRes)
                     if (lowRes && res is AiResult.Failure && res.message.contains("resolution", ignoreCase = true)) {
-                        // this model does not accept the low-resolution setting: try again without it
                         res = callGeminiYoutube(key, m, youtubeUrl, prompt, startSec, endSec, false)
                     }
                     val f = res as? AiResult.Failure ?: break
@@ -352,33 +517,8 @@ class GeminiService {
         }
     }
 
-    /** Text-only request that uses the Gemini key pool (rotation) whatever provider is selected. */
-    suspend fun generateGeminiTextResult(prompt: String): AiResult = withContext(Dispatchers.IO) {
-        val models = listOf(getSavedModelFor(AiProvider.GEMINI), "gemini-2.5-flash", "gemini-flash-latest")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        try {
-            runWithGeminiKeys("") { key ->
-                var res: AiResult = AiResult.Failure("No Gemini model is available.")
-                for (m in models) {
-                    res = callGemini(apiKey = key, model = m, prompt = prompt, bitmap = null)
-                    val f = res as? AiResult.Failure ?: break
-                    val notFound = f.code == 404 ||
-                        f.message.contains("not found", ignoreCase = true) ||
-                        f.message.contains("not supported", ignoreCase = true)
-                    if (!notFound) break
-                }
-                res
-            }
-        } catch (e: Exception) {
-            AiResult.Failure(e.message ?: "Could not reach Gemini.", -1)
-        }
-    }
-
-    private val longClient: OkHttpClient by lazy {
-        client.newBuilder().readTimeout(6, TimeUnit.MINUTES).callTimeout(8, TimeUnit.MINUTES).build()
-    }
+    suspend fun generateGeminiTextResult(prompt: String): AiResult =
+        generateTextWithProviderResult(provider = AiProvider.GEMINI, model = null, prompt = prompt)
 
     private fun callGeminiYoutube(
         apiKey: String,
@@ -442,19 +582,14 @@ class GeminiService {
     }
 
     // -------------------------------------------------------------------------
-    // TYPE-SAFE AI OPERATIONS (Return AiResult — Errors never get saved as data)
+    // TYPE-SAFE AI OPERATIONS
     // -------------------------------------------------------------------------
 
-    suspend fun extractTextResult(
-        bitmap: Bitmap,
-        language: String = "English"
-    ): AiResult {
-        // 1) Pehle on-device (offline, free) OCR, agar ye language support hoti hai
+    suspend fun extractTextResult(bitmap: Bitmap, language: String = "English"): AiResult {
         if (MlKitOcrHelper.isOfflineSupported(language)) {
             val offline = MlKitOcrHelper.recognize(bitmap, language).getOrNull()
             if (!offline.isNullOrBlank()) return AiResult.Success(offline)
         }
-        // 2) Warna (ya khali result par) cloud AI fallback
         if (!isConfigured()) return AiResult.Failure(missingKeyMessage())
         val prompt =
             "Extract ALL visible text from this image exactly as it appears in $language, " +
@@ -465,7 +600,6 @@ class GeminiService {
 
     suspend fun extractTableDataResult(bitmap: Bitmap): AiResult = withContext(Dispatchers.IO) {
         if (!isConfigured()) return@withContext AiResult.Failure(missingKeyMessage())
-
         val prompt = """
             You are an expert document and spreadsheet parser.
             Analyze this document image and extract ALL tables, ledger entries, tabular lists, or structured invoice line items.
@@ -476,31 +610,22 @@ class GeminiService {
             - Ensure all columns line up logically.
             - Wrap fields containing commas inside double quotes.
         """.trimIndent()
-
         when (val res = generateContentResult(prompt, bitmap)) {
-            is AiResult.Success -> {
-                val cleaned = res.text.replace("```csv", "").replace("```", "").trim()
-                AiResult.Success(cleaned)
-            }
+            is AiResult.Success -> AiResult.Success(res.text.replace("```csv", "").replace("```", "").trim())
             is AiResult.Failure -> res
         }
     }
 
     suspend fun extractQuestionSetResult(bitmap: Bitmap): AiResult = withContext(Dispatchers.IO) {
         if (!isConfigured()) return@withContext AiResult.Failure(missingKeyMessage())
-
         val prompt = """
             You are an expert academic tutor and exam parser.
             Analyze this exam paper, worksheet, or textbook page and extract ALL questions, multiple-choice options (MCQs), problems, and instructions into a clean, well-formatted Question Set.
             Number each question clearly (e.g. Q1., Q2.) and indent options (A, B, C, D).
             Do not include introductory commentary. Return only the structured question set.
         """.trimIndent()
-
         when (val res = generateContentResult(prompt, bitmap)) {
-            is AiResult.Success -> {
-                val cleaned = res.text.replace("```markdown", "").replace("```", "").trim()
-                AiResult.Success(cleaned)
-            }
+            is AiResult.Success -> AiResult.Success(res.text.replace("```markdown", "").replace("```", "").trim())
             is AiResult.Failure -> res
         }
     }
@@ -517,10 +642,7 @@ class GeminiService {
         generateContentResult(prompt, null)
     }
 
-    suspend fun askDocumentQuestionResult(
-        context: String,
-        question: String
-    ): AiResult = withContext(Dispatchers.IO) {
+    suspend fun askDocumentQuestionResult(context: String, question: String): AiResult = withContext(Dispatchers.IO) {
         if (!isConfigured()) return@withContext AiResult.Failure(missingKeyMessage())
         val prompt = if (context.isBlank() || context == "General Document Assistant") {
             question
@@ -539,10 +661,7 @@ class GeminiService {
         generateContentResult(prompt, null)
     }
 
-    suspend fun translateDocumentResult(
-        text: String,
-        targetLang: String
-    ): AiResult = withContext(Dispatchers.IO) {
+    suspend fun translateDocumentResult(text: String, targetLang: String): AiResult = withContext(Dispatchers.IO) {
         if (!isConfigured()) return@withContext AiResult.Failure(missingKeyMessage())
         val prompt = """
             Translate the following text to $targetLang.
@@ -554,51 +673,30 @@ class GeminiService {
         generateContentResult(prompt, null)
     }
 
-    suspend fun generateContentResult(
-        prompt: String,
-        bitmap: Bitmap? = null
-    ): AiResult = withContext(Dispatchers.IO) {
+    suspend fun generateContentResult(prompt: String, bitmap: Bitmap? = null): AiResult = withContext(Dispatchers.IO) {
         val cfg = _config.value
         val key = cfg.apiKey.trim()
         if (key.isEmpty()) return@withContext AiResult.Failure(missingKeyMessage())
-
         try {
             when (cfg.provider) {
                 AiProvider.OPENROUTER -> callOpenAiCompatible(
-                    endpoint = "https://openrouter.ai/api/v1/chat/completions",
-                    apiKey = key,
-                    model = cfg.model,
-                    prompt = prompt,
-                    bitmap = bitmap,
-                    isOpenRouter = true
+                    "https://openrouter.ai/api/v1/chat/completions", key, cfg.model, prompt, bitmap, isOpenRouter = true
                 )
-
+                AiProvider.GROQ -> callOpenAiCompatible(
+                    "https://api.groq.com/openai/v1/chat/completions", key, cfg.model, prompt, bitmap, isOpenRouter = false
+                )
+                AiProvider.DEEPSEEK -> callOpenAiCompatible(
+                    "https://api.deepseek.com/chat/completions", key, cfg.model, prompt, bitmap, isOpenRouter = false
+                )
                 AiProvider.OPENAI -> callOpenAiCompatible(
-                    endpoint = "https://api.openai.com/v1/chat/completions",
-                    apiKey = key,
-                    model = cfg.model,
-                    prompt = prompt,
-                    bitmap = bitmap,
-                    isOpenRouter = false
+                    "https://api.openai.com/v1/chat/completions", key, cfg.model, prompt, bitmap, isOpenRouter = false
                 )
-
                 AiProvider.GEMINI -> runWithGeminiKeys(key) { k ->
-                    callGemini(
-                        apiKey = k,
-                        model = cfg.model,
-                        prompt = prompt,
-                        bitmap = bitmap
-                    )
+                    callGemini(k, cfg.model, prompt, bitmap)
                 }
-
-                AiProvider.CLAUDE -> callClaude(
-                    apiKey = key,
-                    model = cfg.model,
-                    prompt = prompt,
-                    bitmap = bitmap
-                )
+                AiProvider.CLAUDE -> callClaude(key, cfg.model, prompt, bitmap)
             }
-        } catch (e: IOException) {
+        } catch (_: IOException) {
             AiResult.Failure("Network error: Please check your internet connection.", -1)
         } catch (e: Exception) {
             AiResult.Failure(e.message ?: "Unable to reach ${cfg.provider.displayName}", -1)
@@ -606,14 +704,12 @@ class GeminiService {
     }
 
     // -------------------------------------------------------------------------
-    // COMPATIBILITY BRIDGES (Safe wrappers that never return raw error strings)
+    // COMPATIBILITY BRIDGES
     // -------------------------------------------------------------------------
 
-    /** Failure par user ko wajah Toast me dikhata hai (pehle purani screens par error chup chap kho jata tha). */
     private fun notifyFailure(r: AiResult): AiResult {
         if (r is AiResult.Failure) {
-            val c = appCtx
-            if (c != null) {
+            appCtx?.let { c ->
                 Handler(Looper.getMainLooper()).post {
                     Toast.makeText(c, r.message.take(200), Toast.LENGTH_LONG).show()
                 }
@@ -644,7 +740,7 @@ class GeminiService {
         notifyFailure(generateContentResult(prompt, bitmap)).getOrDefault("")
 
     // -------------------------------------------------------------------------
-    // SECURE PROVIDER IMPLEMENTATIONS
+    // PROVIDER IMPLEMENTATIONS
     // -------------------------------------------------------------------------
 
     private fun callOpenAiCompatible(
@@ -653,32 +749,19 @@ class GeminiService {
         model: String,
         prompt: String,
         bitmap: Bitmap?,
-        isOpenRouter: Boolean
+        isOpenRouter: Boolean,
+        useLongTimeout: Boolean = false
     ): AiResult {
         val contentValue: Any = if (bitmap != null) {
             val b64 = bitmapToBase64(bitmap)
             JSONArray().apply {
                 put(JSONObject().put("type", "text").put("text", prompt))
-                put(
-                    JSONObject().put("type", "image_url").put(
-                        "image_url",
-                        JSONObject().put("url", "data:image/jpeg;base64,$b64")
-                    )
-                )
+                put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")))
             }
-        } else {
-            prompt
-        }
+        } else prompt
 
-        val messageObj = JSONObject().apply {
-            put("role", "user")
-            put("content", contentValue)
-        }
-
-        val bodyJson = JSONObject().apply {
-            put("model", model)
-            put("messages", JSONArray().put(messageObj))
-        }
+        val messageObj = JSONObject().put("role", "user").put("content", contentValue)
+        val bodyJson = JSONObject().put("model", model).put("messages", JSONArray().put(messageObj))
 
         val reqBuilder = Request.Builder()
             .url(endpoint)
@@ -691,7 +774,8 @@ class GeminiService {
             reqBuilder.addHeader("X-Title", "ScanPro AI")
         }
 
-        client.newCall(reqBuilder.build()).execute().use { response ->
+        val http = if (useLongTimeout) longClient else client
+        http.newCall(reqBuilder.build()).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val baseErr = parseErrorMessage(raw, response.code)
@@ -700,8 +784,7 @@ class GeminiService {
                 } else ""
                 return AiResult.Failure("$baseErr$hint", response.code)
             }
-            val json = JSONObject(raw)
-            val choices = json.optJSONArray("choices")
+            val choices = JSONObject(raw).optJSONArray("choices")
             if (choices != null && choices.length() > 0) {
                 val msg = choices.optJSONObject(0)?.optJSONObject("message")
                 val rawContent = msg?.opt("content")
@@ -709,8 +792,7 @@ class GeminiService {
                     is String -> rawContent.trim()
                     is JSONArray -> buildString {
                         for (i in 0 until rawContent.length()) {
-                            val item = rawContent.optJSONObject(i)
-                            val t = item?.optString("text", "").orEmpty()
+                            val t = rawContent.optJSONObject(i)?.optString("text", "").orEmpty()
                             if (t.isNotBlank()) append(t).append("\n")
                         }
                     }.trim()
@@ -726,32 +808,23 @@ class GeminiService {
         apiKey: String,
         model: String,
         prompt: String,
-        bitmap: Bitmap?
+        bitmap: Bitmap?,
+        useLongTimeout: Boolean = false
     ): AiResult {
         val cleanModel = model.removePrefix("models/")
-        // C2 Security Fix: API key sent via header "x-goog-api-key" instead of URL query string
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
-
         val partsArray = JSONArray().apply {
             put(JSONObject().put("text", prompt))
             if (bitmap != null) {
                 put(
                     JSONObject().put(
                         "inlineData",
-                        JSONObject().apply {
-                            put("mimeType", "image/jpeg")
-                            put("data", bitmapToBase64(bitmap))
-                        }
+                        JSONObject().put("mimeType", "image/jpeg").put("data", bitmapToBase64(bitmap))
                     )
                 )
             }
         }
-
-        val jsonBody = JSONObject().put(
-            "contents",
-            JSONArray().put(JSONObject().put("parts", partsArray))
-        )
-
+        val jsonBody = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", partsArray)))
         val request = Request.Builder()
             .url(url)
             .addHeader("x-goog-api-key", apiKey)
@@ -759,17 +832,15 @@ class GeminiService {
             .post(jsonBody.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        client.newCall(request).execute().use { response ->
+        val http = if (useLongTimeout) longClient else client
+        http.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 return AiResult.Failure(parseErrorMessage(raw, response.code), response.code)
             }
-            val jsonResponse = JSONObject(raw)
-            val candidates = jsonResponse.optJSONArray("candidates")
+            val candidates = JSONObject(raw).optJSONArray("candidates")
             if (candidates != null && candidates.length() > 0) {
-                val parts = candidates.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
+                val parts = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
                 if (parts != null) {
                     val sb = StringBuilder()
                     for (j in 0 until parts.length()) {
@@ -788,33 +859,25 @@ class GeminiService {
         apiKey: String,
         model: String,
         prompt: String,
-        bitmap: Bitmap?
+        bitmap: Bitmap?,
+        useLongTimeout: Boolean = false,
+        maxTokens: Int = 2048
     ): AiResult {
         val contentArr = JSONArray().apply {
             if (bitmap != null) {
                 put(
-                    JSONObject().apply {
-                        put("type", "image")
-                        put(
-                            "source",
-                            JSONObject().apply {
-                                put("type", "base64")
-                                put("media_type", "image/jpeg")
-                                put("data", bitmapToBase64(bitmap))
-                            }
-                        )
-                    }
+                    JSONObject().put("type", "image").put(
+                        "source",
+                        JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", bitmapToBase64(bitmap))
+                    )
                 )
             }
             put(JSONObject().put("type", "text").put("text", prompt))
         }
-
-        val jsonBody = JSONObject().apply {
-            put("model", model)
-            put("max_tokens", 2048)
-            put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", contentArr)))
-        }
-
+        val jsonBody = JSONObject()
+            .put("model", model)
+            .put("max_tokens", maxTokens)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", contentArr)))
         val request = Request.Builder()
             .url("https://api.anthropic.com/v1/messages")
             .addHeader("x-api-key", apiKey)
@@ -823,20 +886,18 @@ class GeminiService {
             .post(jsonBody.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        client.newCall(request).execute().use { response ->
+        val http = if (useLongTimeout) longClient else client
+        http.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 return AiResult.Failure(parseErrorMessage(raw, response.code), response.code)
             }
-            val json = JSONObject(raw)
-            val content = json.optJSONArray("content")
+            val content = JSONObject(raw).optJSONArray("content")
             if (content != null && content.length() > 0) {
                 val sb = StringBuilder()
                 for (i in 0 until content.length()) {
                     val item = content.optJSONObject(i)
-                    if (item?.optString("type") == "text") {
-                        sb.append(item.optString("text", ""))
-                    }
+                    if (item?.optString("type") == "text") sb.append(item.optString("text", ""))
                 }
                 val result = sb.toString().trim()
                 if (result.isNotEmpty()) return AiResult.Success(result)
@@ -848,8 +909,7 @@ class GeminiService {
     private fun parseErrorMessage(raw: String, code: Int): String {
         val msg = runCatching {
             val obj = JSONObject(raw)
-            obj.optJSONObject("error")?.optString("message")
-                ?: obj.optString("message")
+            obj.optJSONObject("error")?.optString("message") ?: obj.optString("message")
         }.getOrNull()
         return "API Error ($code): ${msg?.takeIf { it.isNotBlank() } ?: "Please verify your API key and selected model."}"
     }
@@ -865,14 +925,10 @@ class GeminiService {
                 max(1, (bitmap.height * scale).toInt()),
                 true
             )
-        } else {
-            bitmap
-        }
-
+        } else bitmap
         val outputStream = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, 82, outputStream)
         if (scaled !== bitmap) scaled.recycle()
-        val bytes = outputStream.toByteArray()
-        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+        return Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
     }
 }
