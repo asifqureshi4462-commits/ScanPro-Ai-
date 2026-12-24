@@ -1,0 +1,12 @@
+.env
+local.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+/build
+/app/build
+.gradle/
+.idea/
+.DS_Store
+captures/
