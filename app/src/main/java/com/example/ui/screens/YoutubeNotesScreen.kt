@@ -88,9 +88,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.ai.AiProvider
 import com.example.data.local.ScannedDocument
-import com.example.ui.NotesPhase
+import com.example.ui.NotesJobStatus
 import com.example.ui.NotesSourceMode
 import com.example.ui.ScanProViewModel
+import com.example.ui.YoutubeNotesJobBus
 import com.example.ui.YoutubeNotesViewModel
 import com.example.util.NoteBlock
 import com.example.util.NoteBlockType
@@ -168,7 +169,7 @@ fun YoutubeNotesScreen(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
-    val phase by vm.phase.collectAsState()
+    val jobState by vm.jobState.collectAsState()
     val doc by vm.current.collectAsState()
     val pipelineInfo by vm.pipelineInfo.collectAsState()
     val style by vm.style.collectAsState()
@@ -204,10 +205,40 @@ fun YoutubeNotesScreen(
     var busy by remember { mutableStateOf(false) }
     var startDownload by remember { mutableStateOf(false) }
     var pendingFile by remember { mutableStateOf<File?>(null) }
+    var triggerStartAfterNotifPerm by remember { mutableStateOf(false) }
 
     val format = NotesFormat.values()[formatIdx]
-    val working = phase is NotesPhase.Working
+    val working = jobState.status == NotesJobStatus.RUNNING
     val providers = AiProvider.values().toList()
+
+    fun launchNotesJob() {
+        vm.saveChoice(NOTE_LANGUAGES[langIdx], kind, quiz, format)
+        vm.generate(
+            url = url,
+            language = NOTE_LANGUAGES[langIdx],
+            kind = kind,
+            quiz = quiz,
+            startText = if (partial) startText else "",
+            endText = if (partial) endText else "",
+            sharp = sharp
+        )
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean ->
+        if (!granted) {
+            toast(context, "Notification permission off hai — notes fir bhi background me ban kar History me save honge.")
+        }
+        triggerStartAfterNotifPerm = true
+    }
+
+    LaunchedEffect(triggerStartAfterNotifPerm) {
+        if (triggerStartAfterNotifPerm) {
+            triggerStartAfterNotifPerm = false
+            launchNotesJob()
+        }
+    }
 
     // ---------------------------------------------------------------- saving helpers
 
@@ -273,7 +304,7 @@ fun YoutubeNotesScreen(
             Column {
                 Text("YouTube Notes", fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "Multi-AI Pipeline (Transcript + Groq / OpenRouter / DeepSeek / Gemini)",
+                    "Multi-AI Pipeline • Background Service + Notification",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -400,7 +431,6 @@ fun YoutubeNotesScreen(
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-                    // Step A: Notes Writer AI
                     Text("Notes Writer AI (Main Draft)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     ScrollChips(
                         providers.map { p ->
@@ -410,12 +440,7 @@ fun YoutubeNotesScreen(
                         providers.indexOf(pipeline.writerProvider).coerceAtLeast(0)
                     ) { idx ->
                         val p = providers[idx]
-                        vm.setPipeline(
-                            pipeline.copy(
-                                writerProvider = p,
-                                writerModel = vm.getSavedModelFor(p)
-                            )
-                        )
+                        vm.setPipeline(pipeline.copy(writerProvider = p, writerModel = vm.getSavedModelFor(p)))
                     }
                     Spacer(Modifier.height(6.dp))
                     Text("Writer Model", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -436,7 +461,6 @@ fun YoutubeNotesScreen(
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-                    // Step B: Reviewer & Quiz AI (Optional second AI)
                     val revOptions = listOf("Off") + providers.map { it.displayName.substringBefore(" (") }
                     val revSelected = pipeline.reviewerProvider?.let { providers.indexOf(it) + 1 } ?: 0
                     Text("Reviewer / Polish & Quiz AI (Optional 2nd AI)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -445,12 +469,7 @@ fun YoutubeNotesScreen(
                             vm.setPipeline(pipeline.copy(reviewerProvider = null, reviewerModel = ""))
                         } else {
                             val p = providers[idx - 1]
-                            vm.setPipeline(
-                                pipeline.copy(
-                                    reviewerProvider = p,
-                                    reviewerModel = vm.getSavedModelFor(p)
-                                )
-                            )
+                            vm.setPipeline(pipeline.copy(reviewerProvider = p, reviewerModel = vm.getSavedModelFor(p)))
                         }
                     }
                     val rp = pipeline.reviewerProvider
@@ -606,11 +625,8 @@ fun YoutubeNotesScreen(
                                 val err = vm.saveProviderCredentials(
                                     selectedKeyProvider, providerKeyDraft, providerModelDraft
                                 )
-                                if (err == null) {
-                                    toast(context, "${selectedKeyProvider.displayName} save ho gaya.")
-                                } else {
-                                    toast(context, err)
-                                }
+                                if (err == null) toast(context, "${selectedKeyProvider.displayName} save ho gaya.")
+                                else toast(context, err)
                             },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth().height(48.dp)
@@ -626,30 +642,81 @@ fun YoutubeNotesScreen(
                 }
             }
 
-            // ---------------------------------------------------------- generate
-            val ph = phase
-            if (ph is NotesPhase.Working) {
+            // ---------------------------------------------------------- Live Progress + Timer + ETA
+            if (working) {
+                val elapsedStr = YoutubeNotesJobBus.formatDuration(jobState.elapsedSec)
+                val etaStr = if (jobState.etaSec > 0) {
+                    "~${YoutubeNotesJobBus.formatDuration(jobState.etaSec)}"
+                } else {
+                    "Finishing..."
+                }
+                val pct = (jobState.progress * 100f).toInt().coerceIn(2, 99)
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text(ph.text, fontSize = 13.sp)
-                        Spacer(Modifier.height(10.dp))
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Background me ban rahe hain",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                "$pct%",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         Spacer(Modifier.height(6.dp))
-                        TextButton(onClick = { vm.cancel() }) { Text("Cancel") }
+                        Text(jobState.statusText, fontSize = 13.sp)
+                        Spacer(Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            progress = { jobState.progress.coerceIn(0.03f, 0.99f) },
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text("Elapsed Time", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(elapsedStr, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("Estimated Time Left", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(etaStr, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Aap app band kar sakte ho — notes background me bante rahenge aur ready hote hi notification aa jayega.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(onClick = { vm.cancel() }) {
+                            Text("Cancel", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
-            } else if (ph is NotesPhase.Failed) {
+            } else if (jobState.status == NotesJobStatus.FAILED && !jobState.errorMessage.isNullOrBlank()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
                 ) {
                     Text(
-                        ph.message,
+                        jobState.errorMessage.orEmpty(),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(16.dp)
@@ -659,11 +726,14 @@ fun YoutubeNotesScreen(
 
             Button(
                 onClick = {
-                    vm.saveChoice(NOTE_LANGUAGES[langIdx], kind, quiz, format)
-                    vm.generate(
-                        url, NOTE_LANGUAGES[langIdx], kind, quiz,
-                        if (partial) startText else "", if (partial) endText else "", sharp
-                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        launchNotesJob()
+                    }
                 },
                 enabled = !working && url.isNotBlank(),
                 shape = RoundedCornerShape(14.dp),
@@ -673,7 +743,11 @@ fun YoutubeNotesScreen(
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
                 }
-                Text(if (working) "Notes ban rahe hain..." else "Notes banayein", fontSize = 16.sp)
+                Text(
+                    if (working) "Ban rahe hain (${YoutubeNotesJobBus.formatDuration(jobState.elapsedSec)})..."
+                    else "Notes banayein",
+                    fontSize = 16.sp
+                )
             }
 
             // ---------------------------------------------------------- notes + download
