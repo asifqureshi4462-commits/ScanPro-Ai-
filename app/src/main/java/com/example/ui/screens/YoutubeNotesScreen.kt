@@ -250,7 +250,7 @@ fun YoutubeNotesScreen(
             if (n > 0) toast(context, "Saved to phone: Downloads/ScanPro/${file.name}")
             else toast(context, "Could not save. Try 'Share' or 'Drive / folder'.")
         } catch (e: Throwable) {
-            toast(context, "Could not create the file: ${e.message ?: \"unknown error\"}")
+            toast(context, "Could not create the file: ${e.message ?: "unknown error"}")
         }
         busy = false
     }
@@ -855,7 +855,7 @@ fun YoutubeNotesScreen(
                                         pendingFile = f
                                         createLauncher.launch(f.name)
                                     } catch (e: Throwable) {
-                                        toast(context, "Could not create the file: ${e.message ?: \"unknown error\"}")
+                                        toast(context, "Could not create the file: ${e.message ?: "unknown error"}")
                                     }
                                     busy = false
                                 }
@@ -872,7 +872,7 @@ fun YoutubeNotesScreen(
                                         val f = vm.exportFile(format)
                                         PdfToolsEngine.share(context, listOf(f))
                                     } catch (e: Throwable) {
-                                        toast(context, "Could not create the file: ${e.message ?: \"unknown error\"}")
+                                        toast(context, "Could not create the file: ${e.message ?: "unknown error"}")
                                     }
                                     busy = false
                                 }
@@ -912,7 +912,7 @@ fun YoutubeNotesScreen(
                                     toast(context, "Added to ScanPro Vault.")
                                     onOpenDocument(saved.copy(id = id))
                                 } catch (e: Throwable) {
-                                    toast(context, "Could not add to Vault: ${e.message ?: \"unknown error\"}")
+                                    toast(context, "Could not add to Vault: ${e.message ?: "unknown error"}")
                                 }
                                 busy = false
                             }
