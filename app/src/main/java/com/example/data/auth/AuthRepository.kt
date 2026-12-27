@@ -88,7 +88,13 @@ class AuthRepository {
                 onSuccess()
             }
             .addOnFailureListener { e ->
-                onError(e.message ?: "Login failed. Please check your credentials and try again.")
+                onError(
+                    when (e) {
+                        is com.google.firebase.FirebaseNetworkException -> "No internet connection. Please try again."
+                        is com.google.firebase.FirebaseTooManyRequestsException -> "Too many attempts. Please try again later."
+                        else -> "Incorrect email or password."
+                    }
+                )
             }
     }
 
@@ -150,7 +156,9 @@ class AuthRepository {
         auth.sendPasswordResetEmail(cleanEmail)
             .addOnSuccessListener { onSuccess() }
             .addOnFailureListener { e ->
-                onError(e.message ?: "Could not send reset email. Please try again.")
+                // Do not reveal whether an account exists for this email
+                if (e is com.google.firebase.auth.FirebaseAuthInvalidUserException) onSuccess()
+                else onError(e.message ?: "Could not send reset email. Please try again.")
             }
     }
 

@@ -50,6 +50,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import com.example.util.isTooLargeToEdit
+import com.example.util.rememberDraftAutoSave
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -174,6 +176,9 @@ fun WordEditorScreen(
     }
     var isSaving by remember { mutableStateOf(false) }
 
+    var loaded by remember(doc.id, doc.filePath) { mutableStateOf(false) }
+    val draft = rememberDraftAutoSave("${doc.id}|${doc.filePath}", doc.filePath, contentText, loaded) { contentText = it }
+
     LaunchedEffect(doc.id, doc.filePath) {
         if (contentText.isBlank()) {
             val loaded = withContext(Dispatchers.IO) {
@@ -181,6 +186,7 @@ fun WordEditorScreen(
             }
             contentText = loaded ?: "Start editing ${doc.title}..."
         }
+        loaded = true
     }
 
     var isBold by remember { mutableStateOf(false) }
@@ -324,6 +330,7 @@ fun WordEditorScreen(
                                 } else {
                                     File(doc.filePath)
                                 }
+                                require(!isTooLargeToEdit(doc.filePath, 80000)) { "File is too large to edit safely." }
                                 writeWordOrTextToFile(targetFile, doc.fileType, contentText)
                                 targetFile
                             }
@@ -341,6 +348,7 @@ fun WordEditorScreen(
                                     } else {
                                         viewModel.addNewDocument(updatedDoc.copy(id = 0L))
                                     }
+                                    draft.markSaved(contentText)
                                     Toast.makeText(context, "Saved to ${savedFile.name}!", Toast.LENGTH_SHORT).show()
                                 }.onFailure { err ->
                                     Toast.makeText(context, "Save failed: ${err.message}", Toast.LENGTH_LONG).show()
