@@ -250,7 +250,7 @@ class GeminiService {
 
     private fun missingKeyMessage(provider: AiProvider = _config.value.provider): String {
         val p = provider.displayName
-        return "⚠️ $p API key set nahi hai.\n\nAPI Settings me apni $p API key daalein."
+        return "⚠️ $p API key is not set.\n\nAdd your $p API key in API Settings."
     }
 
     // -------------------------------------------------------------------------
@@ -367,8 +367,8 @@ class GeminiService {
         }
         return if (keys.size > 1) {
             AiResult.Failure(
-                "Saari ${keys.size} Gemini keys ki limit khatam ho gayi ya key galat hai. " +
-                    "Thodi der baad try karein ya nayi key add karein.\n\nAakhri error: ${lastFailure.message}",
+                "All ${keys.size} Gemini keys have hit their limit or are invalid. " +
+                    "Try again later or add a new key.\n\nLast error: ${lastFailure.message}",
                 lastFailure.code
             )
         } else {

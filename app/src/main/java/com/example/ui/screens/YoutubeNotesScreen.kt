@@ -228,7 +228,7 @@ fun YoutubeNotesScreen(
         ActivityResultContracts.RequestPermission()
     ) { granted: Boolean ->
         if (!granted) {
-            toast(context, "Notification permission off hai — notes fir bhi background me ban kar History me save honge.")
+            toast(context, "Notification permission is off — notes will still be created in the background and saved in History.")
         }
         triggerStartAfterNotifPerm = true
     }
@@ -247,17 +247,17 @@ fun YoutubeNotesScreen(
         try {
             val file = vm.exportFile(format)
             val n = withContext(Dispatchers.IO) { PdfToolsEngine.saveToDownloads(context, listOf(file)) }
-            if (n > 0) toast(context, "Phone me save ho gaya: Downloads/ScanPro/${file.name}")
-            else toast(context, "Save nahi ho saka. 'Share' ya 'Drive / folder' try karein.")
+            if (n > 0) toast(context, "Saved to phone: Downloads/ScanPro/${file.name}")
+            else toast(context, "Could not save. Try 'Share' or 'Drive / folder'.")
         } catch (e: Throwable) {
-            toast(context, "File nahi ban saki: ${e.message ?: "unknown error"}")
+            toast(context, "Could not create the file: ${e.message ?: \"unknown error\"}")
         }
         busy = false
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted: Boolean ->
         if (granted) startDownload = true
-        else toast(context, "Storage permission ke bina Android 9 par phone me save nahi ho sakta. 'Share' use karein.")
+        else toast(context, "On Android 9, saving to phone needs storage permission. Use 'Share' instead.")
     }
 
     LaunchedEffect(startDownload) {
@@ -281,7 +281,7 @@ fun YoutubeNotesScreen(
                         false
                     }
                 }
-                toast(context, if (ok) "Save ho gaya (Drive ya jo folder aapne chuna)." else "Is jagah save nahi ho saka.")
+                toast(context, if (ok) "Saved (to Drive or the folder you chose)." else "Could not save to this location.")
                 busy = false
             }
         }
@@ -339,7 +339,7 @@ fun YoutubeNotesScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Video public honi chahiye. Auto mode pehle free captions nikaalta hai (~30x kam tokens).",
+                    "The video must be public. Auto mode tries free captions first (~30x fewer tokens).",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -387,7 +387,7 @@ fun YoutubeNotesScreen(
             }
 
             // ---------------------------------------------------------- 3. Multi-AI Pipeline
-            NotesCard("3. AI Pipeline (Har step ke liye alag AI)") {
+            NotesCard("3. AI Pipeline (a different AI for each step)") {
                 Text(
                     "Writer: ${pipeline.writerProvider.displayName}" +
                         (pipeline.reviewerProvider?.let { "  |  Reviewer: ${it.displayName}" } ?: ""),
@@ -396,7 +396,7 @@ fun YoutubeNotesScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 TextButton(onClick = { showPipeline = !showPipeline }) {
-                    Text(if (showPipeline) "Pipeline chhupayein" else "Pipeline customize karein")
+                    Text(if (showPipeline) "Hide pipeline" else "Customize pipeline")
                 }
 
                 if (showPipeline) {
@@ -412,7 +412,7 @@ fun YoutubeNotesScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Switch(checked = sharp, onCheckedChange = { sharp = it })
                             Spacer(Modifier.width(8.dp))
-                            Text("Sharper picture (zyada tokens lagte hain)", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Text("Sharper picture (uses more tokens)", fontSize = 12.sp, modifier = Modifier.weight(1f))
                         }
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -499,7 +499,7 @@ fun YoutubeNotesScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "Auto-fallback (limit khatam ho to agli saved API key use karo)",
+                            "Auto-fallback (use the next saved API key when a limit is reached)",
                             fontSize = 12.sp,
                             modifier = Modifier.weight(1f)
                         )
@@ -509,11 +509,11 @@ fun YoutubeNotesScreen(
 
             // ---------------------------------------------------------- 4. API keys
             NotesCard("4. API Keys (Encrypted on device)") {
-                val readyNames = if (configuredProviders.isEmpty()) "Koi key saved nahi"
+                val readyNames = if (configuredProviders.isEmpty()) "No keys saved"
                 else configuredProviders.joinToString(", ") { it.displayName.substringBefore(" (") }
                 Text("Ready: $readyNames", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = { showKeys = !showKeys }) {
-                    Text(if (showKeys) "API keys chhupayein" else "API keys add / edit karein")
+                    Text(if (showKeys) "Hide API keys" else "Add / edit API keys")
                 }
 
                 if (showKeys) {
@@ -571,7 +571,7 @@ fun YoutubeNotesScreen(
                                 val err = vm.addKey(newGeminiKey)
                                 if (err == null) {
                                     newGeminiKey = ""
-                                    toast(context, "Gemini key save ho gayi.")
+                                    toast(context, "Gemini key saved.")
                                 } else {
                                     toast(context, err)
                                 }
@@ -625,7 +625,7 @@ fun YoutubeNotesScreen(
                                 val err = vm.saveProviderCredentials(
                                     selectedKeyProvider, providerKeyDraft, providerModelDraft
                                 )
-                                if (err == null) toast(context, "${selectedKeyProvider.displayName} save ho gaya.")
+                                if (err == null) toast(context, "${selectedKeyProvider.displayName} saved.")
                                 else toast(context, err)
                             },
                             shape = RoundedCornerShape(12.dp),
@@ -635,7 +635,7 @@ fun YoutubeNotesScreen(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "Free keys: console.groq.com (Groq), openrouter.ai (OpenRouter), aistudio.google.com/apikey (Gemini). " +
-                            "OpenRouter ki ek hi key se multiple models alag steps par use ho sakte hain.",
+                            "One OpenRouter key lets you use different models for different steps.",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -664,7 +664,7 @@ fun YoutubeNotesScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "Background me ban rahe hain",
+                                "Being created in the background",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -699,7 +699,7 @@ fun YoutubeNotesScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "Aap app band kar sakte ho — notes background me bante rahenge aur ready hote hi notification aa jayega.",
+                            "You can close the app — notes keep generating in the background and you will get a notification when ready.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -744,7 +744,7 @@ fun YoutubeNotesScreen(
                     Spacer(Modifier.width(10.dp))
                 }
                 Text(
-                    if (working) "Ban rahe hain (${YoutubeNotesJobBus.formatDuration(jobState.elapsedSec)})..."
+                    if (working) "Creating (${YoutubeNotesJobBus.formatDuration(jobState.elapsedSec)})..."
                     else "Notes banayein",
                     fontSize = 16.sp
                 )
@@ -753,7 +753,7 @@ fun YoutubeNotesScreen(
             // ---------------------------------------------------------- notes + download
             val d = doc
             if (d != null) {
-                NotesCard("5. Aap ke notes") {
+                NotesCard("5. Your notes") {
                     if (pipelineInfo.isNotBlank()) {
                         Text(
                             "Pipeline: $pipelineInfo",
@@ -855,7 +855,7 @@ fun YoutubeNotesScreen(
                                         pendingFile = f
                                         createLauncher.launch(f.name)
                                     } catch (e: Throwable) {
-                                        toast(context, "File nahi ban saki: ${e.message ?: "unknown error"}")
+                                        toast(context, "Could not create the file: ${e.message ?: \"unknown error\"}")
                                     }
                                     busy = false
                                 }
@@ -872,7 +872,7 @@ fun YoutubeNotesScreen(
                                         val f = vm.exportFile(format)
                                         PdfToolsEngine.share(context, listOf(f))
                                     } catch (e: Throwable) {
-                                        toast(context, "File nahi ban saki: ${e.message ?: "unknown error"}")
+                                        toast(context, "Could not create the file: ${e.message ?: \"unknown error\"}")
                                     }
                                     busy = false
                                 }
@@ -909,10 +909,10 @@ fun YoutubeNotesScreen(
                                         )
                                     }
                                     val id = viewModel.documentRepository.insertDocument(saved)
-                                    toast(context, "ScanPro Vault me add ho gaya.")
+                                    toast(context, "Added to ScanPro Vault.")
                                     onOpenDocument(saved.copy(id = id))
                                 } catch (e: Throwable) {
-                                    toast(context, "Vault me add nahi ho saka: ${e.message ?: "unknown error"}")
+                                    toast(context, "Could not add to Vault: ${e.message ?: \"unknown error\"}")
                                 }
                                 busy = false
                             }

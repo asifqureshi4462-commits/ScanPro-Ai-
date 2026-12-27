@@ -208,7 +208,7 @@ class YoutubeNotesViewModel(
         val cleanKey = key.trim()
         val cleanModel = model.trim().ifBlank { provider.defaultModel }
         if (cleanKey.isNotEmpty() && (cleanKey.length < 15 || cleanKey.contains(" "))) {
-            return "Ye ${provider.displayName} API key sahi nahi lag rahi."
+            return "This ${provider.displayName} API key does not look valid."
         }
         gemini.saveKeyFor(provider, cleanKey)
         gemini.saveModelFor(provider, cleanModel)
@@ -219,12 +219,12 @@ class YoutubeNotesViewModel(
     fun addKey(raw: String): String? {
         val key = raw.trim()
         if (key.length < 20 || key.contains(" ")) {
-            return "Ye Gemini API key jaisi nahi lag rahi. Poori key copy karke paste karein."
+            return "This does not look like a Gemini API key. Copy and paste the full key."
         }
         val pool = gemini.getGeminiKeyPool()
-        if (pool.contains(key)) return "Ye key pehle se saved hai."
+        if (pool.contains(key)) return "This key is already saved."
         if (pool.size >= GeminiService.MAX_GEMINI_KEYS) {
-            return "Zyada se zyada ${GeminiService.MAX_GEMINI_KEYS} keys save ho sakti hain."
+            return "You can save at most ${GeminiService.MAX_GEMINI_KEYS} keys."
         }
         gemini.saveGeminiKeyPool(pool + key)
         refreshKeys()
@@ -254,17 +254,17 @@ class YoutubeNotesViewModel(
         if (jobState.value.status == NotesJobStatus.RUNNING) return
         val id = NotesParser.extractVideoId(url)
         if (id == null) {
-            YoutubeNotesJobBus.markFailed("Ye YouTube video ka link nahi lag raha. youtube.com ya youtu.be ka poora link paste karein.")
+            YoutubeNotesJobBus.markFailed("This is not a YouTube video link. Paste the full youtube.com or youtu.be link.")
             return
         }
         val pipe = _pipeline.value
         val configured = gemini.getConfiguredProviders()
         if (configured.isEmpty()) {
-            YoutubeNotesJobBus.markFailed("Pehle kam az kam ek API key add karein (neeche '4. API Keys' me — Groq, OpenRouter, DeepSeek, Gemini, ChatGPT ya Claude).")
+            YoutubeNotesJobBus.markFailed("Add at least one API key first (under '4. API Keys' below — Groq, OpenRouter, DeepSeek, Gemini, ChatGPT or Claude).")
             return
         }
         if (pipe.sourceMode == NotesSourceMode.GEMINI_VIDEO && gemini.getGeminiKeyPool().isEmpty()) {
-            YoutubeNotesJobBus.markFailed("'Gemini Video Only' mode ke liye Gemini API key zaroori hai. Ya mode ko 'Auto (Transcript → Video)' rakhein.")
+            YoutubeNotesJobBus.markFailed("'Gemini Video Only' mode needs a Gemini API key. Or switch the mode to 'Auto (Transcript → Video)'.")
             return
         }
 

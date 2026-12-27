@@ -61,7 +61,7 @@ object YoutubeNotesJobBus {
         } else prev.elapsedSec
         _snapshot.value = prev.copy(
             status = NotesJobStatus.DONE,
-            statusText = "Notes ready hain!",
+            statusText = "Notes are ready!",
             videoTitle = doc.cover.videoTitle,
             elapsedSec = totalElapsed,
             etaSec = 0,
@@ -76,7 +76,7 @@ object YoutubeNotesJobBus {
         val prev = _snapshot.value
         _snapshot.value = prev.copy(
             status = NotesJobStatus.FAILED,
-            statusText = "Notes nahi ban sake",
+            statusText = "Could not create notes",
             etaSec = 0,
             errorMessage = message
         )

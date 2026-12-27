@@ -95,7 +95,7 @@ object YoutubeTranscriptHelper {
 
         if (tracks.isEmpty()) {
             return@withContext TranscriptResult.Unavailable(
-                "Is video me public subtitles/captions nahi mile.",
+                "No public subtitles/captions found for this video.",
                 meta
             )
         }
@@ -123,7 +123,7 @@ object YoutubeTranscriptHelper {
 
         if (body.isBlank()) {
             return@withContext TranscriptResult.Unavailable(
-                "Captions download nahi ho sake.",
+                "Could not download captions.",
                 meta
             )
         }
@@ -137,7 +137,7 @@ object YoutubeTranscriptHelper {
         val finalText = parsed.trim()
         if (finalText.length < 30) {
             return@withContext TranscriptResult.Unavailable(
-                "Selected part me transcript bahut chhota ya khali hai.",
+                "The transcript for the selected part is too short or empty.",
                 meta
             )
         }

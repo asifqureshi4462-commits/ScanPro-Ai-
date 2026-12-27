@@ -51,8 +51,14 @@ class MainActivity : FragmentActivity() {
                     ?: emptyList<Uri>()
             else -> emptyList()
         }
-        if (uris.isNotEmpty()) {
-            ViewModelProvider(this)[ScanProViewModel::class.java].postIncomingUris(uris)
+        // Security: reject file:// URIs that point into this app's private storage
+        val safeUris = uris.filter { uri ->
+            uri.scheme != "file" || runCatching {
+                !java.io.File(uri.path!!).canonicalPath.startsWith(java.io.File(applicationInfo.dataDir).canonicalPath + "/")
+            }.getOrDefault(false)
+        }
+        if (safeUris.isNotEmpty()) {
+            ViewModelProvider(this)[ScanProViewModel::class.java].postIncomingUris(safeUris)
             // Dobara process na ho (rotation/recreate par)
             i.action = null
         }

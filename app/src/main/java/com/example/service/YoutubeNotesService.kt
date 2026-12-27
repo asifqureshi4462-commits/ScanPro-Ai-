@@ -185,7 +185,7 @@ class YoutubeNotesService : Service() {
                 estimatedTotalSec = initialEstimateSeconds(pipe, kind, quiz, sharp)
                 YoutubeNotesJobBus.start(
                     videoTitle = "YouTube lecture",
-                    initialStatus = "Background me notes shuru ho rahe hain...",
+                    initialStatus = "Starting notes in the background...",
                     estimatedTotalSec = estimatedTotalSec
                 )
 
@@ -199,7 +199,7 @@ class YoutubeNotesService : Service() {
                     } catch (_: CancellationException) {
                         // cancelled by user
                     } catch (e: Throwable) {
-                        finishWithError(e.message ?: "Notes nahi ban sake. Dobara try karein.")
+                        finishWithError(e.message ?: "Could not create notes. Please try again.")
                     }
                 }
             }
@@ -279,7 +279,7 @@ class YoutubeNotesService : Service() {
         val etaStr = if (etaSec > 0) "~${YoutubeNotesJobBus.formatDuration(etaSec)} left" else "Finishing..."
         return NotificationCompat.Builder(this, CHANNEL_PROGRESS)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("ScanPro AI • Notes ban rahe hain ($elapsedStr)")
+            .setContentTitle("ScanPro AI • Creating notes ($elapsedStr)")
             .setContentText("$statusText  •  $etaStr")
             .setStyle(NotificationCompat.BigTextStyle().bigText("$statusText\nElapsed: $elapsedStr  •  ETA: $etaStr"))
             .setProgress(100, progressPercent.coerceIn(2, 99), false)
@@ -420,7 +420,7 @@ class YoutubeNotesService : Service() {
 
     private fun friendly(f: AiResult.Failure): String =
         if (isTooLong(f)) {
-            "Ye video bahut lambi hai. 'Auto (Transcript → Video)' mode use karein ya 'Only a part of the video' chalu karein."
+            "This video is very long. Use 'Auto (Transcript → Video)' mode or turn on 'Only a part of the video'."
         } else f.message
 
     private suspend fun callGeminiVideoWithRetry(
@@ -436,12 +436,12 @@ class YoutubeNotesService : Service() {
         val prefix = if (label.isNotEmpty()) "$label: " else ""
         while (true) {
             val r = gemini.generateYoutubeNotesResult(url, prompt, startSec, endSec, lowRes) { i, n ->
-                setStep(prefix + "Gemini key $i / $n se video padh raha hoon...", progressVal)
+                setStep(prefix + "Reading video with Gemini key $i / $n...", progressVal)
             }
             if (r is AiResult.Failure && attempt < 2 && isRateLimit(r) && !isTooLong(r)) {
                 attempt++
                 estimatedTotalSec += 70
-                setStep(prefix + "Gemini limit puri hai. 70s baad retry ($attempt/2)...", progressVal)
+                setStep(prefix + "Gemini limit reached. Retrying in 70s ($attempt/2)...", progressVal)
                 delay(70_000L)
                 continue
             }
@@ -474,7 +474,7 @@ class YoutubeNotesService : Service() {
             }
         }
 
-        var lastFail: AiResult.Failure = AiResult.Failure("Koi API key configured nahi hai.")
+        var lastFail: AiResult.Failure = AiResult.Failure("No API key is configured.")
         val savedNow = gemini.getConfiguredProviders().toSet()
         for ((idx, pair) in candidates.withIndex()) {
             val (prov, mdl) = pair
@@ -543,7 +543,7 @@ class YoutubeNotesService : Service() {
         var transcriptData: TranscriptResult.Success? = null
 
         if (tryTranscript) {
-            setStep("Step 1: YouTube captions nikaal raha hoon...", 0.10f)
+            setStep("Step 1: Fetching YouTube captions...", 0.10f)
             when (val tr = YoutubeTranscriptHelper.fetchTranscript(id, language, start, end)) {
                 is TranscriptResult.Success -> {
                     transcriptData = tr
@@ -557,11 +557,11 @@ class YoutubeNotesService : Service() {
                     channel = tr.meta.channel
                     duration = tr.meta.durationSeconds
                     if (pipe.sourceMode == NotesSourceMode.TRANSCRIPT_ONLY) {
-                        finishWithError("${tr.reason} Mode ko 'Auto (Transcript → Video)' karein.")
+                        finishWithError("${tr.reason} Switch the mode to 'Auto (Transcript → Video)'.")
                         return
                     }
                     if (gemini.getGeminiKeyPool().isEmpty()) {
-                        finishWithError("${tr.reason} Fallback ke liye Gemini API key add karein.")
+                        finishWithError("${tr.reason} Add a Gemini API key for fallback.")
                         return
                     }
                     estimatedTotalSec += 95 // Gemini video takes longer than transcript
@@ -587,7 +587,7 @@ class YoutubeNotesService : Service() {
         if (tr != null) {
             var visualNotes: String? = null
             if (pipe.includeVisualGemini && gemini.getGeminiKeyPool().isNotEmpty()) {
-                setStep("Step 2: Gemini se slides/board padh raha hoon...", 0.24f)
+                setStep("Step 2: Reading slides/board with Gemini...", 0.24f)
                 val vr = gemini.generateYoutubeNotesResult(
                     youtubeUrl = canonical,
                     prompt = NotesParser.buildVisualHighlightsPrompt(language),
@@ -704,7 +704,7 @@ class YoutubeNotesService : Service() {
             suspend fun runSegments(from: Int, to: Int, lastOpen: Boolean): String? {
                 val parts = ceil((to - from).toDouble() / segLen).toInt().coerceAtLeast(1)
                 if (parts > 14) {
-                    failureMsg = "Video bahut lambi hai. 'Only a part of the video' se chhota hissa chunein."
+                    failureMsg = "The video is very long. Select a shorter part with 'Only a part of the video'."
                     return null
                 }
                 estimatedTotalSec = max(estimatedTotalSec, parts * (if (sharp) 85 else 65) + 25)
@@ -749,7 +749,7 @@ class YoutubeNotesService : Service() {
             if (total != null && total > segLen) {
                 rawVideoNotes = runSegments(rangeStart, rangeEnd ?: (rangeStart + total), lastOpen = false)
             } else {
-                setStep("Gemini video dekh kar notes bana raha hai...", 0.35f)
+                setStep("Gemini is watching the video and creating notes...", 0.35f)
                 val prompt = NotesParser.buildPrompt(language, kind, quiz)
                 val r = callGeminiVideoWithRetry(canonical, prompt, start, end, lowRes, "", 0.45f)
                 when (r) {
@@ -791,17 +791,17 @@ class YoutubeNotesService : Service() {
 
         val textOut = finalMarkup
         if (textOut == null) {
-            finishWithError(failureMsg ?: "Notes nahi ban sake. Dobara try karein.")
+            finishWithError(failureMsg ?: "Could not create notes. Please try again.")
             return
         }
 
-        setStep("Notes save ho rahe hain...", 0.96f)
+        setStep("Saving notes...", 0.96f)
         val safeTitle = videoTitle.ifBlank { "YouTube lecture" }
         val safeChannel = channel.ifBlank { "YouTube" }
         val cover = NotesCover(safeChannel, safeTitle, safeTitle, canonical, language, NotesParser.todayText())
         val doc = NotesParser.build(cover, textOut)
         if (doc.blocks.size < 2) {
-            finishWithError("AI ne sahi format me notes nahi diye. Dobara try karein ya doosra model chunein.")
+            finishWithError("The AI did not return notes in the right format. Try again or choose another model.")
             return
         }
 
@@ -815,7 +815,7 @@ class YoutubeNotesService : Service() {
         val elapsedStr = YoutubeNotesJobBus.formatDuration(YoutubeNotesJobBus.snapshot.value.elapsedSec)
         showResultNotification(
             title = "YouTube Notes Ready! ($elapsedStr)",
-            body = "${NotesParser.plain(doc.title)} — Tap karke PDF, Word ya PPTX download karein.",
+            body = "${NotesParser.plain(doc.title)} — Tap to download as PDF, Word or PPTX.",
             success = true
         )
 
