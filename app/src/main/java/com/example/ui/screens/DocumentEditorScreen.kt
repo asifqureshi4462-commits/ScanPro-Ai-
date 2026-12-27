@@ -101,6 +101,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import com.example.util.AiImageEnhancer
+import com.example.util.SmartCrop
+import com.example.util.drawCropMagnifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -150,8 +154,15 @@ data class EditablePageItem(
     val brightness: Float = 0f,
     val contrast: Float = 1f,
     val saturation: Float = 1f,
-    val quad: DocumentQuad = OpenCvDocumentDetector.defaultQuad()
-)
+    val quad: DocumentQuad = OpenCvDocumentDetector.defaultQuad(),
+    val preAi: Bitmap? = null,
+    val aiBitmap: Bitmap? = null
+) {
+    val isAiEnhanced: Boolean get() = aiBitmap != null && aiBitmap === originalBitmap
+    // The AI image is already clean, so the local Magic filter is not applied on top of it
+    val renderMode: DocumentFilterMode
+        get() = if (isAiEnhanced && filterMode == DocumentFilterMode.MAGIC_COLOR) DocumentFilterMode.ORIGINAL else filterMode
+}
 
 private fun decodeSampledBitmapFromUri(context: Context, uri: Uri, maxDim: Int = 2048): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -344,7 +355,7 @@ fun DocumentEditorScreen(
                 withContext(Dispatchers.IO) {
                     val created = capturedBitmaps.map { bmp ->
                         val (dispBmp, thumbBmp) = createOptimizedBitmaps(bmp)
-                        val detected = OpenCvDocumentDetector.detectDocumentEdges(bmp)
+                        val detected = SmartCrop.detect(bmp)
                         EditablePageItem(
                             originalBitmap = bmp,
                             displayBitmap = dispBmp,
@@ -363,7 +374,7 @@ fun DocumentEditorScreen(
                     val added = (startIdx until capturedBitmaps.size).map { i ->
                         val bmp = capturedBitmaps[i]
                         val (dispBmp, thumbBmp) = createOptimizedBitmaps(bmp)
-                        val detected = OpenCvDocumentDetector.detectDocumentEdges(bmp)
+                        val detected = SmartCrop.detect(bmp)
                         EditablePageItem(
                             originalBitmap = bmp,
                             displayBitmap = dispBmp,
@@ -437,6 +448,7 @@ fun DocumentEditorScreen(
 
     var isCompareModeActive by remember { mutableStateOf(false) }
     var showAdjustSliders by remember { mutableStateOf(false) }
+    var aiBusy by remember { mutableStateOf(false) }
 
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showPageManagerDialog by remember { mutableStateOf(false) }
@@ -449,7 +461,7 @@ fun DocumentEditorScreen(
                     val importedBmp = decodeSampledBitmapFromUri(context, uri)
                     if (importedBmp != null) {
                         val (dispBmp, thumbBmp) = createOptimizedBitmaps(importedBmp)
-                        val detected = OpenCvDocumentDetector.detectDocumentEdges(importedBmp)
+                        val detected = SmartCrop.detect(importedBmp)
                         withContext(Dispatchers.Main) {
                             pageItems.add(
                                 EditablePageItem(
@@ -469,7 +481,7 @@ fun DocumentEditorScreen(
     }
 
     val liveColorFilter = remember(
-        currentPage.filterMode,
+        currentPage.renderMode,
         currentPage.brightness,
         currentPage.contrast,
         currentPage.saturation,
@@ -479,7 +491,7 @@ fun DocumentEditorScreen(
             null
         } else {
             val cm = getGpuColorMatrix(
-                filterMode = currentPage.filterMode,
+                filterMode = currentPage.renderMode,
                 brightness = currentPage.brightness,
                 contrast = currentPage.contrast,
                 saturation = currentPage.saturation
@@ -1243,7 +1255,60 @@ fun DocumentEditorScreen(
                             modifier = Modifier
                                 .clickable {
                                     isCompareModeActive = false
-                                    pageItems[currentSafeIndex] = currentPage.copy(filterMode = filter.mode)
+                                    val index = currentSafeIndex
+                                    val page = currentPage
+                                    if (page.filterMode == filter.mode) {
+                                        // Second tap on the selected filter opens Adjust
+                                        showAdjustSliders = true
+                                    } else if (filter.mode == DocumentFilterMode.MAGIC_COLOR) {
+                                        pageItems[index] = page.copy(filterMode = filter.mode)
+                                        if (!aiBusy && !page.isAiEnhanced) {
+                                            aiBusy = true
+                                            Toast.makeText(context, "Magic Pro AI is enhancing the page...", Toast.LENGTH_LONG).show()
+                                            scope.launch {
+                                                val source = page.originalBitmap
+                                                val result = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        val ai = AiImageEnhancer.enhance(source, viewModel.geminiService.getGeminiKeyPool())
+                                                        ai to createOptimizedBitmaps(ai)
+                                                    }
+                                                }
+                                                aiBusy = false
+                                                result.onSuccess { (ai, small) ->
+                                                    val now = pageItems.getOrNull(index)
+                                                    if (now != null && now.originalBitmap === source && now.filterMode == DocumentFilterMode.MAGIC_COLOR) {
+                                                        pageItems[index] = now.copy(
+                                                            originalBitmap = ai,
+                                                            displayBitmap = small.first,
+                                                            thumbnailBitmap = small.second,
+                                                            preAi = source,
+                                                            aiBitmap = ai
+                                                        )
+                                                        viewModel.updateCapturedBitmap(index, ai)
+                                                        Toast.makeText(context, "Done. Please check the text. Tap Original to undo.", Toast.LENGTH_LONG).show()
+                                                    }
+                                                }.onFailure { e ->
+                                                    Toast.makeText(context, "AI failed (${e.message}). Basic Magic filter applied.", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val old = page.preAi
+                                        if (page.isAiEnhanced && old != null) {
+                                            val (display, thumb) = createOptimizedBitmaps(old)
+                                            pageItems[index] = page.copy(
+                                                originalBitmap = old,
+                                                displayBitmap = display,
+                                                thumbnailBitmap = thumb,
+                                                filterMode = filter.mode,
+                                                preAi = null,
+                                                aiBitmap = null
+                                            )
+                                            viewModel.updateCapturedBitmap(index, old)
+                                        } else {
+                                            pageItems[index] = page.copy(filterMode = filter.mode)
+                                        }
+                                    }
                                 }
                                 .padding(2.dp)
                         ) {
@@ -1388,10 +1453,10 @@ fun DocumentEditorScreen(
                             val snapshot = pageItems.toList()
                             scope.launch(Dispatchers.IO) {
                                 val renderedPages = snapshot.map { item ->
-                                    val base: Bitmap = if (item.filterMode == DocumentFilterMode.ORIGINAL) {
+                                    val base: Bitmap = if (item.renderMode == DocumentFilterMode.ORIGINAL) {
                                         item.originalBitmap
                                     } else {
-                                        OpenCvDocumentDetector.applyFilter(item.originalBitmap, item.filterMode)
+                                        OpenCvDocumentDetector.applyFilter(item.originalBitmap, item.renderMode)
                                     }
                                     OpenCvDocumentDetector.applyAdjustments(
                                         bitmap = base,
@@ -1505,6 +1570,10 @@ fun DedicatedCropViewScreen(
                 modifier = Modifier
                     .size(width = renderedW.dp, height = renderedH.dp)
                     .background(Color(0xFF0F172A))
+                    .drawWithContent {
+                        drawContent()
+                        activeHandle?.let { drawCropMagnifier(workingBitmap.asImageBitmap(), currentQuad, it) }
+                    }
             ) {
                 Image(
                     bitmap = workingBitmap.asImageBitmap(),
@@ -1744,7 +1813,7 @@ fun DedicatedCropViewScreen(
                             .clickable {
                                 val m = Matrix().apply { postRotate(-90f) }
                                 workingBitmap = Bitmap.createBitmap(workingBitmap, 0, 0, workingBitmap.width, workingBitmap.height, m, true)
-                                currentQuad = OpenCvDocumentDetector.detectDocumentEdges(workingBitmap)
+                                currentQuad = SmartCrop.detect(workingBitmap)
                             }
                             .padding(horizontal = 12.dp)
                     ) {
@@ -1759,7 +1828,7 @@ fun DedicatedCropViewScreen(
                             .clickable {
                                 val m = Matrix().apply { postRotate(90f) }
                                 workingBitmap = Bitmap.createBitmap(workingBitmap, 0, 0, workingBitmap.width, workingBitmap.height, m, true)
-                                currentQuad = OpenCvDocumentDetector.detectDocumentEdges(workingBitmap)
+                                currentQuad = SmartCrop.detect(workingBitmap)
                             }
                             .padding(horizontal = 12.dp)
                     ) {
@@ -1772,7 +1841,7 @@ fun DedicatedCropViewScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .clickable {
-                                currentQuad = OpenCvDocumentDetector.detectDocumentEdges(workingBitmap)
+                                currentQuad = SmartCrop.detect(workingBitmap)
                             }
                             .padding(horizontal = 12.dp)
                     ) {
@@ -1785,7 +1854,7 @@ fun DedicatedCropViewScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .clickable {
-                                currentQuad = OpenCvDocumentDetector.defaultQuad()
+                                currentQuad = SmartCrop.full()
                             }
                             .padding(horizontal = 12.dp)
                     ) {
@@ -1804,7 +1873,7 @@ fun DedicatedCropViewScreen(
                         .background(Color(0xFF16C7B5))
                         .clickable {
                             val warped = OpenCvDocumentDetector.cropAndWarpPerspective(workingBitmap, currentQuad)
-                            onApplyCrop(warped, OpenCvDocumentDetector.defaultQuad())
+                            onApplyCrop(warped, SmartCrop.full())
                         },
                     contentAlignment = Alignment.Center
                 ) {
